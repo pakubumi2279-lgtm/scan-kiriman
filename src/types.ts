@@ -1,0 +1,62 @@
+export interface ScanRecord {
+  /** 1-based row index inside the Google Sheet tab */
+  rowNumber: number;
+  /** Normalized YYYY-MM-DD date string for grouping and filtering */
+  dateIso: string;
+  /** Original date text stored in the spreadsheet */
+  rawDate: string;
+  /** Trimmed resi / tracking number */
+  resi: string;
+}
+
+export interface SheetTabInfo {
+  sheetId: number;
+  title: string;
+  rowCount: number;
+  columnCount: number;
+}
+
+export interface DriveSpreadsheetFile {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  webViewLink?: string;
+}
+
+export interface SpreadsheetMeta {
+  spreadsheetId: string;
+  title: string;
+  spreadsheetUrl: string;
+  sheets: SheetTabInfo[];
+}
+
+export interface SpreadsheetConfig {
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  spreadsheetUrl: string;
+  sheetId: number;
+  sheetTitle: string;
+}
+
+export type ScanFeedbackKind = 'saved' | 'duplicate' | 'error' | 'saving';
+
+export interface ScanFeedback {
+  id: number;
+  kind: ScanFeedbackKind;
+  resi: string;
+  message: string;
+  detail?: string;
+  timestamp: string;
+}
+
+export interface ConfirmDialogState {
+  open: boolean;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'primary';
+  onConfirm: () => Promise<void> | void;
+}
+
+export type MobileTab = 'scan' | 'riwayat' | 'sheet';

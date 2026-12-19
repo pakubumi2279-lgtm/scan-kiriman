@@ -1,0 +1,6 @@
+{
+  "name": "Scan Resi Sheets",
+  "description": "Aplikasi scan barcode resi lewat kamera HP yang otomatis tersimpan ke Google Sheets dengan tanggal otomatis, deteksi resi ganda, dan cek riwayat per tanggal.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
