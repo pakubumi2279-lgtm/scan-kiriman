@@ -211,6 +211,7 @@ export default function App() {
       }
 
       const scanDate = getTodayIso();
+      const scanDateDmy = formatDisplayDate(scanDate);
       inFlightCodesRef.current.add(normalizedKey);
       // Instant barcode-gun feedback: sharp "TIT!" beep + immediate green flash on camera
       playToneFeedback('saved', soundEnabled);
@@ -219,14 +220,14 @@ export default function App() {
         kind: 'saving',
         resi: cleanResi,
         message: 'SUKSES terbaca · menyimpan ke Sheets...',
-        detail: `${formatDisplayDate(scanDate)}${formatTag}`,
+        detail: `${scanDateDmy}${formatTag}`,
         timestamp: timeLabel,
       });
 
       try {
         const result = await addScriptRow(
           connection.scriptUrl,
-          scanDate,
+          scanDateDmy,
           cleanResi
         );
 

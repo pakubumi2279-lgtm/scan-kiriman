@@ -74,8 +74,8 @@ function doPost(e) {
         }
       }
 
-      sheet.appendRow([tanggal, resi]);
-      var newRow = sheet.getLastRow();
+      var newRow = sheet.getLastRow() + 1;
+      sheet.getRange(newRow, 1, 1, 2).setNumberFormat('@').setValues([[tanggal, resi]]);
       return jsonOut_({
         ok: true,
         status: 'saved',

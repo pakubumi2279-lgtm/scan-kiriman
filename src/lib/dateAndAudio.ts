@@ -73,15 +73,12 @@ export function normalizeSheetDate(raw: string): string {
   return text;
 }
 
-/** Formats YYYY-MM-DD into concise Indonesian date, e.g. "18 Des 2026". */
+/** Formats YYYY-MM-DD as dd/mm/yyyy (e.g. "18/12/2026"). */
 export function formatDisplayDate(iso: string): string {
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return iso || '—';
   const [, y, monthStr, dayStr] = m;
-  const monthIdx = Number(monthStr) - 1;
-  const dayNum = Number(dayStr);
-  if (monthIdx < 0 || monthIdx > 11) return iso;
-  return `${dayNum} ${ID_MONTHS[monthIdx]} ${y}`;
+  return `${dayStr}/${monthStr}/${y}`;
 }
 
 /** Returns short day name & day number for horizontal date chips. */
@@ -366,7 +363,8 @@ export function buildCsvDownload(records: ScanRecord[], filename: string): void 
   };
   const lines = ['TANGGAL,RESI'];
   for (const r of records) {
-    lines.push(`${escapeCell(r.rawDate || r.dateIso)},${escapeCell(r.resi)}`);
+    const dateText = r.dateIso ? formatDisplayDate(r.dateIso) : r.rawDate;
+    lines.push(`${escapeCell(dateText)},${escapeCell(r.resi)}`);
   }
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
