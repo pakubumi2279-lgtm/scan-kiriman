@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Camera, ClipboardList, Layers, Loader2, LogIn, ShieldCheck } from 'lucide-react';
+import { Camera, ClipboardList, Layers, LogIn, ShieldCheck } from 'lucide-react';
 import {
   ConfirmDialogState,
   CourierRule,
@@ -24,10 +24,13 @@ import {
   createScanInFirestore,
   deleteScanInFirestore,
   deleteScansBatchInFirestore,
-  formatAuthErrorMessage,
+  isOwnerEmailUnverified,
   isVerifiedOwner,
   OWNER_EMAIL,
   rejectDeleteRequest,
+  reloadOwnerVerificationStatus,
+  sendOwnerVerificationEmail,
+  signInOwnerWithEmailPassword,
   signInOwnerWithGoogle,
   signOutAccount,
   submitDeleteRequest,
@@ -148,7 +151,17 @@ function readStoredSound(): boolean {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const isOwner = useMemo(() => isVerifiedOwner(currentUser), [currentUser]);
+  const [authTick, setAuthTick] = useState(0);
+  const isOwner = useMemo(
+    () => isVerifiedOwner(currentUser),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentUser, authTick]
+  );
+  const isOwnerUnverified = useMemo(
+    () => isOwnerEmailUnverified(currentUser),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentUser, authTick]
+  );
 
   const [connection, setConnection] = useState<ScriptConnectionInfo | null>(() =>
     readStoredConnection()
@@ -161,7 +174,6 @@ export default function App() {
   const [isLoadingRules, setIsLoadingRules] = useState(true);
   const [isLoadingScans, setIsLoadingScans] = useState(true);
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
-  const [isAuthBusy, setIsAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<{
@@ -274,36 +286,42 @@ export default function App() {
     [records, courierRules]
   );
 
-  const handleSignIn = useCallback(async () => {
+  const handleSignInGoogle = useCallback(async () => {
     setAuthError(null);
     const user = await signInOwnerWithGoogle();
+    setCurrentUser(user);
+    setAuthTick((n) => n + 1);
     if (!isVerifiedOwner(user)) {
       setDesktopSection('sheet');
       setMobileTab('sheet');
     }
   }, []);
 
-  const handleHeaderSignIn = useCallback(async () => {
-    if (isAuthBusy) return;
-    setAuthError(null);
-    setIsAuthBusy(true);
-    try {
-      await handleSignIn();
-    } catch (err) {
-      const msg = formatAuthErrorMessage(err);
-      if (msg) {
-        setAuthError(msg);
-        setDesktopSection('sheet');
-        setMobileTab('sheet');
-      }
-    } finally {
-      setIsAuthBusy(false);
-    }
-  }, [handleSignIn, isAuthBusy]);
+  const handleSignInEmailPassword = useCallback(
+    async (email: string, password: string) => {
+      setAuthError(null);
+      const user = await signInOwnerWithEmailPassword(email, password);
+      setCurrentUser(user);
+      setAuthTick((n) => n + 1);
+    },
+    []
+  );
+
+  const handleSendVerificationEmail = useCallback(async () => {
+    await sendOwnerVerificationEmail();
+  }, []);
+
+  const handleReloadVerification = useCallback(async (): Promise<boolean> => {
+    const refreshed = await reloadOwnerVerificationStatus();
+    setCurrentUser(refreshed);
+    setAuthTick((n) => n + 1);
+    return isVerifiedOwner(refreshed);
+  }, []);
 
   const handleSignOut = useCallback(async () => {
     setAuthError(null);
     await signOutAccount();
+    setAuthTick((n) => n + 1);
   }, []);
 
   const syncWithSpreadsheet = useCallback(
@@ -872,19 +890,16 @@ export default function App() {
           {authReady && (
             <button
               type="button"
-              disabled={isAuthBusy}
               onClick={() => {
-                if (isOwner) {
-                  setDesktopSection('sheet');
-                  setMobileTab('sheet');
-                } else {
-                  void handleHeaderSignIn();
-                }
+                setDesktopSection('sheet');
+                setMobileTab('sheet');
               }}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 ${
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
                 isOwner
                   ? 'text-teal-800 bg-teal-50'
-                  : 'text-slate-700 hover:bg-slate-100'
+                  : isOwnerUnverified
+                    ? 'text-amber-800 bg-amber-50'
+                    : 'text-slate-700 hover:bg-slate-100'
               }`}
             >
               {isOwner ? (
@@ -892,10 +907,10 @@ export default function App() {
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Pemilik</span>
                 </>
-              ) : isAuthBusy ? (
+              ) : isOwnerUnverified ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span className="hidden sm:inline">Memproses...</span>
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Verifikasi</span>
                 </>
               ) : (
                 <>
@@ -918,11 +933,15 @@ export default function App() {
                 rules={courierRules}
                 isLoading={isLoadingRules}
                 isOwner={isOwner}
+                isOwnerUnverified={isOwnerUnverified}
                 userEmail={currentUser?.email || null}
                 authReady={authReady}
                 externalAuthError={authError}
                 onClearExternalAuthError={() => setAuthError(null)}
-                onSignIn={handleSignIn}
+                onSignInGoogle={handleSignInGoogle}
+                onSignInEmailPassword={handleSignInEmailPassword}
+                onSendVerificationEmail={handleSendVerificationEmail}
+                onReloadVerification={handleReloadVerification}
                 onSignOut={handleSignOut}
               />
               <ScriptSetup
@@ -1027,11 +1046,15 @@ export default function App() {
                 rules={courierRules}
                 isLoading={isLoadingRules}
                 isOwner={isOwner}
+                isOwnerUnverified={isOwnerUnverified}
                 userEmail={currentUser?.email || null}
                 authReady={authReady}
                 externalAuthError={authError}
                 onClearExternalAuthError={() => setAuthError(null)}
-                onSignIn={handleSignIn}
+                onSignInGoogle={handleSignInGoogle}
+                onSignInEmailPassword={handleSignInEmailPassword}
+                onSendVerificationEmail={handleSendVerificationEmail}
+                onReloadVerification={handleReloadVerification}
                 onSignOut={handleSignOut}
               />
               <ScriptSetup

@@ -2,10 +2,14 @@ import { FormEvent, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  Eye,
+  EyeOff,
   Lock,
   LogIn,
   LogOut,
+  MailCheck,
   Plus,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
 import { CourierRule } from '../types';
@@ -22,11 +26,15 @@ interface CourierRulesManagerProps {
   rules: CourierRule[];
   isLoading: boolean;
   isOwner: boolean;
+  isOwnerUnverified?: boolean;
   userEmail: string | null;
   authReady: boolean;
   externalAuthError?: string | null;
   onClearExternalAuthError?: () => void;
-  onSignIn: () => Promise<void>;
+  onSignInGoogle: () => Promise<void>;
+  onSignInEmailPassword: (email: string, password: string) => Promise<void>;
+  onSendVerificationEmail: () => Promise<void>;
+  onReloadVerification: () => Promise<boolean>;
   onSignOut: () => Promise<void>;
 }
 
@@ -34,15 +42,22 @@ export function CourierRulesManager({
   rules,
   isLoading,
   isOwner,
+  isOwnerUnverified = false,
   userEmail,
   authReady,
   externalAuthError = null,
   onClearExternalAuthError,
-  onSignIn,
+  onSignInGoogle,
+  onSignInEmailPassword,
+  onSendVerificationEmail,
+  onReloadVerification,
   onSignOut,
 }: CourierRulesManagerProps) {
   const [prefixInput, setPrefixInput] = useState('');
   const [nameInput, setNameInput] = useState('');
+  const [emailInput, setEmailInput] = useState(OWNER_EMAIL);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSeedingCore, setIsSeedingCore] = useState(false);
   const [deletingPrefix, setDeletingPrefix] = useState<string | null>(null);
@@ -128,19 +143,88 @@ export function CourierRulesManager({
     }
   };
 
-  const handleSignIn = async () => {
+  const handleEmailSignIn = async (e: FormEvent) => {
+    e.preventDefault();
+    setStatusMsg(null);
+    onClearExternalAuthError?.();
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !passwordInput) {
+      setStatusMsg({
+        kind: 'error',
+        text: 'Masukkan email pemilik dan password terlebih dahulu.',
+      });
+      return;
+    }
+    setIsAuthBusy(true);
+    try {
+      await onSignInEmailPassword(cleanEmail, passwordInput);
+      setPasswordInput('');
+    } catch (err) {
+      const text = formatAuthErrorMessage(err);
+      if (text) {
+        setStatusMsg({ kind: 'error', text });
+      }
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleSendVerification = async () => {
+    setStatusMsg(null);
+    setIsAuthBusy(true);
+    try {
+      await onSendVerificationEmail();
+      setStatusMsg({
+        kind: 'ok',
+        text: `Link verifikasi sudah dikirim ke ${OWNER_EMAIL}. Buka email lalu klik link verifikasi, kemudian tekan "Cek Status Verifikasi".`,
+      });
+    } catch (err) {
+      const text = formatAuthErrorMessage(err);
+      setStatusMsg({
+        kind: 'error',
+        text: text || 'Gagal mengirim email verifikasi. Coba beberapa saat lagi.',
+      });
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    setStatusMsg(null);
+    setIsAuthBusy(true);
+    try {
+      const verified = await onReloadVerification();
+      if (verified) {
+        setStatusMsg({
+          kind: 'ok',
+          text: 'Email pemilik berhasil diverifikasi. Akses penuh pemilik sudah aktif.',
+        });
+      } else {
+        setStatusMsg({
+          kind: 'error',
+          text: 'Email belum terverifikasi. Klik link yang dikirim ke kotak masuk/spam pakubumi2279@gmail.com lalu coba lagi.',
+        });
+      }
+    } catch {
+      setStatusMsg({
+        kind: 'error',
+        text: 'Gagal memeriksa status verifikasi. Periksa koneksi internet Anda.',
+      });
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
     setStatusMsg(null);
     onClearExternalAuthError?.();
     setIsAuthBusy(true);
     try {
-      await onSignIn();
+      await onSignInGoogle();
     } catch (err) {
       const text = formatAuthErrorMessage(err);
       if (text) {
-        setStatusMsg({
-          kind: 'error',
-          text,
-        });
+        setStatusMsg({ kind: 'error', text });
       }
     } finally {
       setIsAuthBusy(false);
@@ -164,15 +248,8 @@ export function CourierRulesManager({
     setIsAuthBusy(true);
     try {
       await onSignOut();
-      await onSignIn();
-    } catch (err) {
-      const text = formatAuthErrorMessage(err);
-      if (text) {
-        setStatusMsg({
-          kind: 'error',
-          text,
-        });
-      }
+      setEmailInput(OWNER_EMAIL);
+      setPasswordInput('');
     } finally {
       setIsAuthBusy(false);
     }
@@ -195,28 +272,16 @@ export function CourierRulesManager({
           </p>
         </div>
 
-        {authReady && (
-          isOwner ? (
-            <button
-              type="button"
-              disabled={isAuthBusy}
-              onClick={() => void handleSignOut()}
-              className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Keluar</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={isAuthBusy}
-              onClick={() => void handleSignIn()}
-              className="min-h-[38px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Masuk Pemilik</span>
-            </button>
-          )
+        {authReady && (isOwner || isOwnerUnverified) && (
+          <button
+            type="button"
+            disabled={isAuthBusy}
+            onClick={() => void handleSignOut()}
+            className="min-h-[38px] px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Keluar</span>
+          </button>
         )}
       </div>
 
@@ -248,47 +313,117 @@ export function CourierRulesManager({
             <Plus className="w-5 h-5" />
           </button>
         </form>
+      ) : isOwnerUnverified ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3 text-xs text-amber-950 leading-relaxed">
+          <div className="flex items-start gap-2.5">
+            <MailCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <p>
+              Akun <span className="font-mono font-semibold">{OWNER_EMAIL}</span> sudah masuk, tetapi emailnya belum diverifikasi. Lakukan verifikasi sekali saja agar akses hapus &amp; ubah aturan aktif penuh di database.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isAuthBusy}
+              onClick={() => void handleSendVerification()}
+              className="min-h-[40px] px-3.5 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+            >
+              Kirim Link Verifikasi
+            </button>
+            <button
+              type="button"
+              disabled={isAuthBusy}
+              onClick={() => void handleCheckVerification()}
+              className="min-h-[40px] px-3.5 rounded-xl border border-amber-400 bg-white hover:bg-amber-100 disabled:opacity-50 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isAuthBusy ? 'animate-spin' : ''}`} />
+              <span>Cek Status Verifikasi</span>
+            </button>
+          </div>
+        </div>
       ) : (
-        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-slate-700 leading-relaxed">
-          <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-          <div className="space-y-1 flex-1 min-w-0">
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+          <div className="flex items-start gap-2.5 text-xs text-slate-700 leading-relaxed">
+            <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
             <p>
               {userEmail ? (
                 <>
                   Saat ini masuk sebagai{' '}
                   <span className="font-mono font-semibold text-slate-900">{userEmail}</span>{' '}
-                  (bukan pemilik). Untuk ubah kode ekspedisi &amp; hapus/setujui data scan, masuk dengan email pemilik{' '}
-                  <span className="font-mono font-semibold text-slate-900">{OWNER_EMAIL}</span>.
+                  (bukan pemilik). Masuk dengan email pemilik{' '}
+                  <span className="font-mono font-semibold text-slate-900">{OWNER_EMAIL}</span>{' '}
+                  untuk mengubah kode ekspedisi &amp; menghapus/menyetujui data scan.
                 </>
               ) : (
                 <>
-                  Karyawan bisa langsung scan &amp; cek riwayat tanpa login. Masuk Google hanya untuk pemilik{' '}
-                  <span className="font-mono font-semibold text-slate-900">{OWNER_EMAIL}</span>{' '}
-                  agar bisa ubah kode ekspedisi &amp; hapus/setujui data scan.
+                  Karyawan bisa langsung scan &amp; cek riwayat tanpa login. Masuk di bawah khusus pemilik ({OWNER_EMAIL}) untuk ubah kode ekspedisi &amp; hapus/setujui data scan.
                 </>
               )}
             </p>
-            {userEmail && (
-              <div className="flex flex-wrap items-center gap-3 pt-0.5">
+          </div>
+
+          {userEmail ? (
+            <button
+              type="button"
+              disabled={isAuthBusy}
+              onClick={() => void handleSwitchToOwner()}
+              className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+            >
+              Ganti ke {OWNER_EMAIL}
+            </button>
+          ) : (
+            <form onSubmit={(e) => void handleEmailSignIn(e)} className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="email"
+                  autoComplete="username"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder={OWNER_EMAIL}
+                  aria-label="Email pemilik"
+                  className="h-11 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Password pemilik"
+                    aria-label="Password pemilik"
+                    className="w-full h-11 pl-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] rounded-lg text-slate-500 hover:text-slate-800 flex items-center justify-center"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  type="button"
-                  disabled={isAuthBusy}
-                  onClick={() => void handleSwitchToOwner()}
-                  className="text-teal-800 font-semibold hover:underline underline-offset-2 disabled:opacity-50"
+                  type="submit"
+                  disabled={isAuthBusy || !emailInput.trim() || !passwordInput}
+                  className="min-h-[42px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
-                  Masuk sebagai {OWNER_EMAIL}
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{isAuthBusy ? 'Memproses...' : 'Masuk Pemilik'}</span>
                 </button>
                 <button
                   type="button"
                   disabled={isAuthBusy}
-                  onClick={() => void handleSignOut()}
-                  className="text-slate-600 font-medium hover:underline underline-offset-2 disabled:opacity-50"
+                  onClick={() => void handleGoogleSignIn()}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap"
                 >
-                  Keluar
+                  Atau masuk dengan Google
                 </button>
               </div>
-            )}
-          </div>
+            </form>
+          )}
         </div>
       )}
 

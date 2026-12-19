@@ -3,7 +3,9 @@ import {
   browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
+  sendEmailVerification,
   setPersistence,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   User,
@@ -135,9 +137,51 @@ export function formatAuthErrorMessage(err: unknown): string {
     return 'Browser ini tidak mendukung login pop-up Google. Buka link aplikasi langsung di Google Chrome.';
   }
   if (/operation-not-allowed/i.test(combined)) {
-    return 'Login Google belum diaktifkan di Firebase Console → Authentication → Sign-in method.';
+    return 'Metode login ini belum diaktifkan di Firebase Console → Authentication → Sign-in method. Aktifkan Email/Password lalu klik Simpan.';
   }
-  return `Gagal masuk dengan Google${code ? ` (${code})` : ''}. Coba buka di Google Chrome lalu ulangi.`;
+  if (/invalid-credential|wrong-password|user-not-found/i.test(combined)) {
+    return 'Email atau password salah, atau akun pemilik belum ditambahkan di Firebase Console → Authentication → Users.';
+  }
+  if (/invalid-email/i.test(combined)) {
+    return 'Format email tidak valid.';
+  }
+  if (/too-many-requests/i.test(combined)) {
+    return 'Terlalu banyak percobaan gagal. Tunggu beberapa menit lalu coba lagi.';
+  }
+  return `Gagal masuk${code ? ` (${code})` : ''}. Periksa email/password lalu coba lagi.`;
+}
+
+export function isOwnerEmailUnverified(user: User | null): boolean {
+  if (!user || !user.email) return false;
+  return (
+    user.email.trim().toLowerCase() === OWNER_EMAIL &&
+    user.emailVerified !== true
+  );
+}
+
+export async function signInOwnerWithEmailPassword(
+  email: string,
+  password: string
+): Promise<User> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+  return cred.user;
+}
+
+export async function sendOwnerVerificationEmail(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Silakan masuk terlebih dahulu.');
+  }
+  await sendEmailVerification(user);
+}
+
+export async function reloadOwnerVerificationStatus(): Promise<User | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  await user.reload();
+  await user.getIdToken(true);
+  return auth.currentUser;
 }
 
 export async function signInOwnerWithGoogle(): Promise<User> {
