@@ -21,6 +21,16 @@ interface CourierRulesManagerProps {
   onSaveAppRules: (nextRules: CourierRule[]) => void;
 }
 
+const STORAGE_TAB_NAME_KEY = 'scan_resi_import_tab_name_v1';
+
+function readStoredTabName(): string {
+  try {
+    return localStorage.getItem(STORAGE_TAB_NAME_KEY) ?? 'DATABASE';
+  } catch {
+    return 'DATABASE';
+  }
+}
+
 export function CourierRulesManager({
   appRules,
   sheetRules,
@@ -31,6 +41,7 @@ export function CourierRulesManager({
   const [showImport, setShowImport] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [sheetLink, setSheetLink] = useState('');
+  const [tabName, setTabName] = useState<string>(() => readStoredTabName());
   const [isFetching, setIsFetching] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{
     kind: 'ok' | 'error';
@@ -103,13 +114,24 @@ export function CourierRulesManager({
     setPasteText('');
   };
 
+  const handleTabNameChange = (value: string) => {
+    setTabName(value);
+    try {
+      localStorage.setItem(STORAGE_TAB_NAME_KEY, value);
+    } catch {
+      // Ignore storage error
+    }
+  };
+
   const handleFetchSheetDatabase = async () => {
     setStatusMsg(null);
     if (!sheetLink.trim()) return;
+    const cleanTab = tabName.trim();
     setIsFetching(true);
     try {
-      const fetched = await fetchPublicDatabaseRules(sheetLink, 'DATABASE');
-      mergeAndSave(fetched, 'dari tab DATABASE Google Sheets');
+      const fetched = await fetchPublicDatabaseRules(sheetLink, cleanTab);
+      const label = cleanTab ? `dari sheet "${cleanTab}"` : 'dari tab pada link';
+      mergeAndSave(fetched, label);
       setSheetLink('');
     } catch (err) {
       setStatusMsg({
@@ -117,7 +139,7 @@ export function CourierRulesManager({
         text:
           err instanceof Error
             ? err.message
-            : 'Gagal membaca tab DATABASE dari link spreadsheet.',
+            : 'Gagal membaca sheet tersebut dari link spreadsheet.',
       });
     } finally {
       setIsFetching(false);
@@ -181,13 +203,27 @@ export function CourierRulesManager({
       {/* Optional bulk import from Google Sheets link or copy-paste */}
       {showImport && (
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
-          <div className="space-y-1.5">
+          <div className="space-y-2">
+            <label
+              htmlFor="public-db-tab"
+              className="block text-xs font-semibold text-slate-800"
+            >
+              Nama sheet / tab yang dibaca
+            </label>
+            <input
+              id="public-db-tab"
+              type="text"
+              value={tabName}
+              onChange={(e) => handleTabNameChange(e.target.value)}
+              placeholder="Contoh: DATABASE (kosongkan jika pakai #gid di link)"
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
+            />
             <label
               htmlFor="public-db-link"
-              className="flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 pt-1"
             >
               <Link2 className="w-3.5 h-3.5 text-slate-500" />
-              <span>Tarik langsung dari link Google Sheets (tab DATABASE)</span>
+              <span>Link Google Sheets</span>
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -209,8 +245,8 @@ export function CourierRulesManager({
                 <span>Ambil</span>
               </button>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Syarat: izin berbagi spreadsheet diset ke <span className="font-medium text-slate-700">Siapa saja yang memiliki link (Viewer)</span>.
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Hanya sheet yang ditulis di atas yang akan dibaca (atau kosongkan nama sheet agar mengikuti tab <span className="font-mono text-slate-700">#gid=...</span> dari link). Syarat: berbagi diset <span className="font-medium text-slate-700">Siapa saja yang memiliki link (Viewer)</span>.
             </p>
           </div>
 

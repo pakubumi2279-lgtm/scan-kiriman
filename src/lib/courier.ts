@@ -291,9 +291,15 @@ export function extractSpreadsheetId(rawUrlOrId: string): string | null {
   return null;
 }
 
+export function extractSpreadsheetGid(rawUrl: string): string | null {
+  const match = rawUrl.match(/[#?&]gid=([0-9]+)/);
+  return match?.[1] ?? null;
+}
+
 /**
- * Fetches tab "DATABASE" directly from a Google Sheet that is shared as
- * "Anyone with the link can view" — works WITHOUT Apps Script.
+ * Fetches ONLY the specified tab (by exact tab name, or by URL gid when tabName
+ * is blank) from a Google Sheet shared as "Anyone with the link can view".
+ * Guards against Google gviz silently falling back to the main scan sheet.
  */
 export async function fetchPublicDatabaseRules(
   spreadsheetUrlOrId: string,
@@ -305,23 +311,41 @@ export async function fetchPublicDatabaseRules(
       'Link Google Sheets belum sesuai. Salin link dari browser (https://docs.google.com/spreadsheets/d/...).'
     );
   }
-  const url = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`;
+
+  const cleanTab = tabName.trim();
+  const gid = extractSpreadsheetGid(spreadsheetUrlOrId);
+  const targetParam = cleanTab
+    ? `sheet=${encodeURIComponent(cleanTab)}`
+    : gid
+      ? `gid=${encodeURIComponent(gid)}`
+      : `sheet=${encodeURIComponent('DATABASE')}`;
+
+  const url = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&${targetParam}`;
   const res = await fetch(url, { method: 'GET', redirect: 'follow' });
   if (!res.ok) {
     throw new Error(
-      'Tidak dapat membaca tab DATABASE. Pastikan akses spreadsheet diatur ke "Siapa saja yang memiliki link dapat melihat", atau copy-paste isi tabel langsung ke kotak di bawah.'
+      `Tidak dapat membaca sheet "${cleanTab || 'DATABASE'}". Pastikan akses spreadsheet diatur ke "Siapa saja yang memiliki link dapat melihat", atau copy-paste isi tabel langsung.`
     );
   }
   const text = await res.text();
   if (/^\s*<!doctype html/i.test(text) || /<html/i.test(text)) {
     throw new Error(
-      'Spreadsheet masih dikunci (Privat). Ubah berbagi ke "Siapa saja yang memiliki link", atau copy-paste isi tabel DATABASE ke kotak di bawah.'
+      'Spreadsheet masih dikunci (Privat). Ubah berbagi ke "Siapa saja yang memiliki link", atau copy-paste isi tabel ke kotak di bawah.'
     );
   }
+
+  // Guard against Google gviz silently returning Sheet1 (TANGGAL,RESI,EKPEDISI) when tab name doesn't match
+  const firstLine = (text.split(/\r?\n/)[0] || '').toUpperCase();
+  if (firstLine.includes('TANGGAL') && firstLine.includes('RESI')) {
+    throw new Error(
+      `Sheet "${cleanTab || 'DATABASE'}" tidak ditemukan (yang terbaca justru sheet data scan TANGGAL/RESI). Pastikan ejaan nama sheet persis sama seperti tab di Google Sheets.`
+    );
+  }
+
   const parsed = parsePastedCourierRules(text);
   if (parsed.length === 0) {
     throw new Error(
-      `Tab "${tabName}" tidak berisi kata kunci yang terbaca. Pastikan Kolom A = kata kunci (contoh: C1) dan Kolom B = ekspedisi (contoh: LION).`
+      `Sheet "${cleanTab || 'DATABASE'}" tidak berisi kata kunci yang terbaca. Pastikan Kolom A = kata kunci (contoh: C1) dan Kolom B = ekspedisi (contoh: LION).`
     );
   }
   return parsed;
