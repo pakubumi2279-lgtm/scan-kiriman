@@ -54,6 +54,7 @@ import { BarcodeScanner } from './components/BarcodeScanner';
 import { ScanHistory } from './components/ScanHistory';
 import { ConfirmModal } from './components/ConfirmModal';
 import { DeleteRequestModal } from './components/DeleteRequestModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 const STORAGE_CONNECTION_KEY = 'scan_resi_apps_script_v1';
 const STORAGE_SOUND_KEY = 'scan_resi_sound_enabled_v1';
@@ -887,39 +888,42 @@ export default function App() {
             </button>
           </nav>
 
-          {authReady && (
-            <button
-              type="button"
-              onClick={() => {
-                setDesktopSection('sheet');
-                setMobileTab('sheet');
-              }}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                isOwner
-                  ? 'text-teal-800 bg-teal-50'
-                  : isOwnerUnverified
-                    ? 'text-amber-800 bg-amber-50'
-                    : 'text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              {isOwner ? (
-                <>
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Pemilik</span>
-                </>
-              ) : isOwnerUnverified ? (
-                <>
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Verifikasi</span>
-                </>
-              ) : (
-                <>
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Masuk Pemilik</span>
-                </>
-              )}
-            </button>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton />
+            {authReady && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDesktopSection('sheet');
+                  setMobileTab('sheet');
+                }}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  isOwner
+                    ? 'text-teal-800 bg-teal-50'
+                    : isOwnerUnverified
+                      ? 'text-amber-800 bg-amber-50'
+                      : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {isOwner ? (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Pemilik</span>
+                  </>
+                ) : isOwnerUnverified ? (
+                  <>
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Verifikasi</span>
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Masuk Pemilik</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
