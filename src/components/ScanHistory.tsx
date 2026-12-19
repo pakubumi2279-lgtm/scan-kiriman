@@ -62,8 +62,12 @@ export function ScanHistory({
         if (!searchAllDates && selectedDate && r.dateIso !== selectedDate) {
           return false;
         }
-        if (q && !r.resi.toLowerCase().includes(q)) {
-          return false;
+        if (q) {
+          const matchesResi = r.resi.toLowerCase().includes(q);
+          const matchesEkspedisi = (r.ekspedisi || '').toLowerCase().includes(q);
+          if (!matchesResi && !matchesEkspedisi) {
+            return false;
+          }
         }
         return true;
       })
@@ -74,6 +78,19 @@ export function ScanHistory({
     () => records.filter((r) => r.dateIso === selectedDate).length,
     [records, selectedDate]
   );
+
+  const ekspedisiSummary = useMemo(() => {
+    const base = searchAllDates
+      ? records
+      : records.filter((r) => r.dateIso === selectedDate);
+    const counts = new Map<string, number>();
+    for (const r of base) {
+      const label = (r.ekspedisi || '').trim();
+      if (!label) continue;
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [records, selectedDate, searchAllDates]);
 
   const handleCopy = async (resi: string, key: string) => {
     try {
@@ -107,6 +124,20 @@ export function ScanHistory({
                 ? `Menampilkan ${filteredRecords.length} dari ${records.length} resi`
                 : `${formatDisplayDate(selectedDate)} · ${selectedDateCount} resi tersimpan`}
             </p>
+            {ekspedisiSummary.length > 0 && (
+              <p className="text-xs text-teal-800 font-medium mt-0.5 tabular-nums">
+                {ekspedisiSummary.map(([name, count], idx) => (
+                  <span key={name}>
+                    {idx > 0 && (
+                      <span className="text-slate-400 font-normal" aria-hidden="true">
+                        {' · '}
+                      </span>
+                    )}
+                    {name}: {count}
+                  </span>
+                ))}
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -160,7 +191,7 @@ export function ScanHistory({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nomor resi..."
+                placeholder="Cari nomor resi atau ekspedisi..."
                 className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
               />
             </div>
@@ -278,6 +309,14 @@ export function ScanHistory({
                       {formatDisplayDate(record.dateIso)}
                       <span aria-hidden="true"> · </span>
                       Baris {record.rowNumber}
+                      {record.ekspedisi && (
+                        <>
+                          <span aria-hidden="true"> · </span>
+                          <span className="font-semibold text-teal-800">
+                            {record.ekspedisi}
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
 

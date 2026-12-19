@@ -1,18 +1,83 @@
-import { ScanRecord } from '../types';
+import { CourierRule, ScanRecord } from '../types';
 import { normalizeSheetDate } from './dateAndAudio';
 
 /**
- * Exact Google Apps Script code the user pastes once into:
- * Google Sheets -> Extensions (Ekstensi) -> Apps Script -> Deploy -> Web app.
- * No Firebase, no Google Cloud Console, no domain allowlist needed!
+ * Google Apps Script code to paste into:
+ * Google Sheets -> Ekstensi (Extensions) -> Apps Script -> Deploy -> Web app.
+ *
+ * Columns on main scan sheet: TANGGAL | RESI | EKPEDISI
+ * Courier lookup table on tab "DATABASE":
+ *   Column A = Prefix huruf depan (contoh: SPX)
+ *   Column B = Nama ekspedisi (contoh: SPX)
+ * All-digit resi automatically becomes "JNE".
  */
-export const APPS_SCRIPT_TEMPLATE = `function getSheet_() {
+export const APPS_SCRIPT_TEMPLATE = `function getMainSheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheets()[0];
-  if (sheet.getLastRow() === 0) {
-    sheet.appendRow(['TANGGAL', 'RESI']);
+  var sheets = ss.getSheets();
+  var main = null;
+  for (var i = 0; i < sheets.length; i++) {
+    if (String(sheets[i].getName()).trim().toUpperCase() !== 'DATABASE') {
+      main = sheets[i];
+      break;
+    }
   }
-  return sheet;
+  if (!main) main = sheets[0];
+  if (main.getLastRow() === 0) {
+    main.getRange(1, 1, 1, 3).setValues([['TANGGAL', 'RESI', 'EKPEDISI']]);
+  }
+  return main;
+}
+
+function getCourierRules_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheets = ss.getSheets();
+  var db = null;
+  for (var i = 0; i < sheets.length; i++) {
+    if (String(sheets[i].getName()).trim().toUpperCase() === 'DATABASE') {
+      db = sheets[i];
+      break;
+    }
+  }
+  if (!db || db.getLastRow() === 0) return [];
+
+  var values = db.getDataRange().getDisplayValues();
+  var rules = [];
+  for (var r = 0; r < values.length; r++) {
+    var colA = String(values[r][0] || '').trim();
+    var colB = String(values[r][1] || '').trim();
+    if (!colA || !colB) continue;
+    var upperA = colA.toUpperCase();
+    if (
+      r === 0 &&
+      (upperA === 'KODE' ||
+        upperA === 'PREFIX' ||
+        upperA === 'HURUF' ||
+        upperA === 'HURUF DEPAN' ||
+        upperA === 'KODE DEPAN')
+    ) {
+      continue;
+    }
+    rules.push({ prefix: colA, name: colB });
+  }
+  // Longest prefix matches first (e.g. SPXID before SPX)
+  rules.sort(function (a, b) {
+    return b.prefix.length - a.prefix.length;
+  });
+  return rules;
+}
+
+function detectEkspedisi_(resi, rules) {
+  var clean = String(resi || '').trim();
+  if (!clean) return '';
+  if (/^[0-9]+$/.test(clean)) return 'JNE';
+  var upper = clean.toUpperCase();
+  for (var i = 0; i < rules.length; i++) {
+    var p = String(rules[i].prefix || '').trim().toUpperCase();
+    if (p && upper.indexOf(p) === 0) {
+      return String(rules[i].name || '').trim();
+    }
+  }
+  return '';
 }
 
 function jsonOut_(obj) {
@@ -23,23 +88,30 @@ function jsonOut_(obj) {
 
 function doGet(e) {
   try {
-    var sheet = getSheet_();
+    var sheet = getMainSheet_();
+    var rules = getCourierRules_();
     var values = sheet.getDataRange().getDisplayValues();
     var rows = [];
     for (var i = 1; i < values.length; i++) {
       var tanggal = String(values[i][0] || '').trim();
       var resi = String(values[i][1] || '').trim();
       if (!resi) continue;
+      var ekspedisi = String(values[i][2] || '').trim();
+      if (!ekspedisi) {
+        ekspedisi = detectEkspedisi_(resi, rules);
+      }
       rows.push({
         rowNumber: i + 1,
         rawDate: tanggal,
-        resi: resi
+        resi: resi,
+        ekspedisi: ekspedisi
       });
     }
     return jsonOut_({
       ok: true,
       spreadsheetTitle: SpreadsheetApp.getActiveSpreadsheet().getName(),
       sheetTitle: sheet.getName(),
+      courierRules: rules,
       rows: rows
     });
   } catch (err) {
@@ -52,7 +124,8 @@ function doPost(e) {
   lock.waitLock(10000);
   try {
     var body = JSON.parse(e.postData.contents || '{}');
-    var sheet = getSheet_();
+    var sheet = getMainSheet_();
+    var rules = getCourierRules_();
 
     if (body.action === 'add') {
       var resi = String(body.resi || '').trim();
@@ -64,24 +137,28 @@ function doPost(e) {
       for (var i = 1; i < values.length; i++) {
         var existingResi = String(values[i][1] || '').trim();
         if (existingResi && existingResi.toUpperCase() === targetKey) {
+          var existingExp = String(values[i][2] || '').trim() || detectEkspedisi_(existingResi, rules);
           return jsonOut_({
             ok: true,
             status: 'duplicate',
             rowNumber: i + 1,
             rawDate: String(values[i][0] || '').trim(),
-            resi: existingResi
+            resi: existingResi,
+            ekspedisi: existingExp
           });
         }
       }
 
+      var ekspedisi = detectEkspedisi_(resi, rules);
       var newRow = sheet.getLastRow() + 1;
-      sheet.getRange(newRow, 1, 1, 2).setNumberFormat('@').setValues([[tanggal, resi]]);
+      sheet.getRange(newRow, 1, 1, 3).setNumberFormat('@').setValues([[tanggal, resi, ekspedisi]]);
       return jsonOut_({
         ok: true,
         status: 'saved',
         rowNumber: newRow,
         rawDate: tanggal,
-        resi: resi
+        resi: resi,
+        ekspedisi: ekspedisi
       });
     }
 
@@ -112,6 +189,7 @@ export interface ScriptListResponse {
   spreadsheetTitle: string;
   sheetTitle: string;
   records: ScanRecord[];
+  courierRules: CourierRule[];
 }
 
 export type ScriptAddResult =
@@ -145,7 +223,13 @@ export async function listScriptRows(
     error?: string;
     spreadsheetTitle?: string;
     sheetTitle?: string;
-    rows?: Array<{ rowNumber: number; rawDate: string; resi: string }>;
+    courierRules?: CourierRule[];
+    rows?: Array<{
+      rowNumber: number;
+      rawDate: string;
+      resi: string;
+      ekspedisi?: string;
+    }>;
   };
   try {
     data = (await res.json()) as typeof data;
@@ -168,12 +252,14 @@ export async function listScriptRows(
         rawDate,
         dateIso: normalizeSheetDate(rawDate),
         resi: String(r.resi).trim(),
+        ekspedisi: String(r.ekspedisi || '').trim(),
       };
     });
 
   return {
     spreadsheetTitle: data.spreadsheetTitle || 'Google Sheets',
     sheetTitle: data.sheetTitle || 'Sheet1',
+    courierRules: Array.isArray(data.courierRules) ? data.courierRules : [],
     records,
   };
 }
@@ -208,6 +294,7 @@ export async function addScriptRow(
     rowNumber?: number;
     rawDate?: string;
     resi?: string;
+    ekspedisi?: string;
   };
   try {
     data = (await res.json()) as typeof data;
@@ -227,6 +314,7 @@ export async function addScriptRow(
     rawDate,
     dateIso: normalizeSheetDate(rawDate),
     resi: String(data.resi || resi).trim(),
+    ekspedisi: String(data.ekspedisi || '').trim(),
   };
 
   if (data.status === 'duplicate') {

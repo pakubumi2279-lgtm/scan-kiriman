@@ -7,6 +7,13 @@ export interface ScanRecord {
   rawDate: string;
   /** Trimmed resi / tracking number */
   resi: string;
+  /** Automatically detected courier name (e.g. SPX, JNE) */
+  ekspedisi?: string;
+}
+
+export interface CourierRule {
+  prefix: string;
+  name: string;
 }
 
 export interface SheetTabInfo {

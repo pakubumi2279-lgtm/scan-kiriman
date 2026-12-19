@@ -361,10 +361,12 @@ export function buildCsvDownload(records: ScanRecord[], filename: string): void 
     const safe = value.replace(/"/g, '""');
     return /[",\n]/.test(safe) ? `"${safe}"` : safe;
   };
-  const lines = ['TANGGAL,RESI'];
+  const lines = ['TANGGAL,RESI,EKPEDISI'];
   for (const r of records) {
     const dateText = r.dateIso ? formatDisplayDate(r.dateIso) : r.rawDate;
-    lines.push(`${escapeCell(dateText)},${escapeCell(r.resi)}`);
+    lines.push(
+      `${escapeCell(dateText)},${escapeCell(r.resi)},${escapeCell(r.ekspedisi || '')}`
+    );
   }
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

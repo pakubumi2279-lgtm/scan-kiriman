@@ -16,12 +16,17 @@ import {
   listScriptRows,
   ScriptConnectionInfo,
 } from '../lib/appsScript';
-import { ScanRecord } from '../types';
+import { SHEET_EKSPEDISI_FORMULA } from '../lib/courier';
+import { CourierRule, ScanRecord } from '../types';
 
 interface ScriptSetupProps {
   currentConnection: ScriptConnectionInfo | null;
   totalRows: number;
-  onConnected: (info: ScriptConnectionInfo, records: ScanRecord[]) => void;
+  onConnected: (
+    info: ScriptConnectionInfo,
+    records: ScanRecord[],
+    courierRules: CourierRule[]
+  ) => void;
   onDisconnect: () => void;
   compact?: boolean;
 }
@@ -39,6 +44,7 @@ export function ScriptSetup({
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(!currentConnection);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedFormula, setCopiedFormula] = useState(false);
 
   const connectUrl = async (rawUrl: string) => {
     const cleanUrl = rawUrl.trim();
@@ -61,7 +67,8 @@ export function ScriptSetup({
           spreadsheetTitle: result.spreadsheetTitle,
           sheetTitle: result.sheetTitle,
         },
-        result.records
+        result.records,
+        result.courierRules
       );
     } catch (err) {
       setErrorMsg(
@@ -108,6 +115,16 @@ export function ScriptSetup({
       await navigator.clipboard.writeText(APPS_SCRIPT_TEMPLATE);
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 2200);
+    } catch {
+      // Clipboard fallback unavailable
+    }
+  };
+
+  const handleCopyFormula = async () => {
+    try {
+      await navigator.clipboard.writeText(SHEET_EKSPEDISI_FORMULA);
+      setCopiedFormula(true);
+      window.setTimeout(() => setCopiedFormula(false), 2200);
     } catch {
       // Clipboard fallback unavailable
     }
@@ -246,45 +263,87 @@ export function ScriptSetup({
             <div className="mt-3 space-y-3.5 text-xs text-slate-600 leading-relaxed">
               <ol className="list-decimal list-inside space-y-1.5">
                 <li>
-                  Buka Google Sheets Anda (lewat laptop atau Chrome mode desktop), klik
-                  menu <span className="font-semibold text-slate-800">Ekstensi (Extensions)</span> →{' '}
-                  <span className="font-semibold text-slate-800">Apps Script</span>.
+                  Siapkan header sheet utama:{' '}
+                  <span className="font-mono text-slate-800">TANGGAL</span>,{' '}
+                  <span className="font-mono text-slate-800">RESI</span>,{' '}
+                  <span className="font-mono text-slate-800">EKPEDISI</span>.
+                  Buat tab bernama{' '}
+                  <span className="font-mono font-semibold text-slate-800">DATABASE</span>{' '}
+                  (Kolom A = huruf depan resi, contoh{' '}
+                  <span className="font-mono text-slate-800">SPX</span>; Kolom B = nama
+                  ekspedisi, contoh <span className="font-mono text-slate-800">SPX</span>).
+                  Resi angka semua otomatis masuk{' '}
+                  <span className="font-semibold text-slate-800">JNE</span>.
                 </li>
                 <li>
-                  Hapus isi kode lama, tekan tombol <span className="font-semibold text-slate-800">Salin Kode</span> di bawah, lalu tempel dan klik{' '}
-                  <span className="font-semibold text-slate-800">Simpan</span>.
+                  Buka menu <span className="font-semibold text-slate-800">Ekstensi (Extensions)</span> →{' '}
+                  <span className="font-semibold text-slate-800">Apps Script</span>, hapus kode
+                  lama, tekan <span className="font-semibold text-slate-800">Salin Kode</span>,
+                  tempel, lalu klik <span className="font-semibold text-slate-800">Simpan</span>.
                 </li>
                 <li>
-                  Klik tombol biru <span className="font-semibold text-slate-800">Terapkan (Deploy)</span> →{' '}
-                  <span className="font-semibold text-slate-800">Deployment baru</span> → pilih jenis{' '}
+                  Klik <span className="font-semibold text-slate-800">Terapkan (Deploy)</span> →{' '}
+                  <span className="font-semibold text-slate-800">Deployment baru</span> (atau{' '}
+                  <span className="font-semibold text-slate-800">Kelola deployment → Edit → Versi baru</span>{' '}
+                  bila memperbarui kode) → jenis{' '}
                   <span className="font-semibold text-slate-800">Aplikasi web (Web app)</span>.
                 </li>
                 <li>
                   Atur <span className="font-semibold text-slate-800">Jalankan sebagai: Saya (Me)</span> dan{' '}
                   <span className="font-semibold text-slate-800">Yang memiliki akses: Siapa saja (Anyone)</span> → klik{' '}
-                  <span className="font-semibold text-slate-800">Terapkan</span>, izinkan akses spreadsheet Anda, lalu salin URL berakhiran{' '}
-                  <span className="font-mono text-slate-800">/exec</span> dan tempel di kolom atas.
+                  <span className="font-semibold text-slate-800">Terapkan</span>, izinkan akses,
+                  lalu tempel URL berakhiran{' '}
+                  <span className="font-mono text-slate-800">/exec</span> di kolom atas.
                 </li>
               </ol>
 
               <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyCode()}
-                  className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
-                >
-                  {copiedCode ? (
-                    <>
-                      <Check className="w-4 h-4 text-emerald-400" />
-                      <span>Kode Berhasil Disalin</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-4 h-4" />
-                      <span>Salin Kode Apps Script</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCode()}
+                    className="min-h-[42px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-4 h-4 text-emerald-400" />
+                        <span>Kode Berhasil Disalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>Salin Kode Apps Script</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyFormula()}
+                    className="min-h-[42px] px-4 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    {copiedFormula ? (
+                      <>
+                        <Check className="w-4 h-4 text-teal-700" />
+                        <span>Rumus Disalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>Salin Rumus Sheet</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <p className="text-[11px] font-medium text-slate-500">
+                    Rumus kolom <span className="font-mono text-slate-700">C2</span> (opsional bila input manual di Sheet):
+                  </p>
+                  <pre className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-[11px] font-mono text-slate-700 overflow-x-auto">
+                    {SHEET_EKSPEDISI_FORMULA}
+                  </pre>
+                </div>
 
                 <pre className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] font-mono text-slate-700 overflow-x-auto max-h-48">
                   {APPS_SCRIPT_TEMPLATE}

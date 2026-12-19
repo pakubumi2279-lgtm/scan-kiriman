@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, ClipboardList, FileSpreadsheet } from 'lucide-react';
 import {
   ConfirmDialogState,
+  CourierRule,
   MobileTab,
   ScanFeedback,
   ScanRecord,
@@ -12,6 +13,7 @@ import {
   listScriptRows,
   ScriptConnectionInfo,
 } from './lib/appsScript';
+import { detectEkspedisi } from './lib/courier';
 import {
   formatDisplayDate,
   getNowTimeLabel,
@@ -55,6 +57,7 @@ export default function App() {
     readStoredConnection()
   );
   const [records, setRecords] = useState<ScanRecord[]>([]);
+  const [courierRules, setCourierRules] = useState<CourierRule[]>([]);
   const [isLoadingRows, setIsLoadingRows] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -98,6 +101,7 @@ export default function App() {
     try {
       const result = await listScriptRows(info.scriptUrl);
       setRecords(result.records);
+      setCourierRules(result.courierRules);
       if (
         result.spreadsheetTitle !== info.spreadsheetTitle ||
         result.sheetTitle !== info.sheetTitle
@@ -135,10 +139,12 @@ export default function App() {
 
   const handleConnected = (
     info: ScriptConnectionInfo,
-    initialRecords: ScanRecord[]
+    initialRecords: ScanRecord[],
+    initialRules: CourierRule[]
   ) => {
     setConnection(info);
     setRecords(initialRecords);
+    setCourierRules(initialRules);
     setLoadError(null);
     setLastFeedback(null);
     try {
@@ -153,6 +159,7 @@ export default function App() {
   const handleDisconnect = () => {
     setConnection(null);
     setRecords([]);
+    setCourierRules([]);
     setLoadError(null);
     setLastFeedback(null);
     try {
@@ -198,13 +205,16 @@ export default function App() {
         (r) => r.resi.trim().toUpperCase() === normalizedKey
       );
       if (existing) {
+        const existingEkspedisi = existing.ekspedisi
+          ? ` · ${existing.ekspedisi}`
+          : '';
         playToneFeedback('duplicate', soundEnabled);
         setLastFeedback({
           id: Date.now(),
           kind: 'duplicate',
           resi: existing.resi,
           message: 'Resi sudah pernah discan!',
-          detail: `Tercatat ${formatDisplayDate(existing.dateIso)} · Baris ${existing.rowNumber}`,
+          detail: `Tercatat ${formatDisplayDate(existing.dateIso)} · Baris ${existing.rowNumber}${existingEkspedisi}`,
           timestamp: timeLabel,
         });
         return;
@@ -212,6 +222,8 @@ export default function App() {
 
       const scanDate = getTodayIso();
       const scanDateDmy = formatDisplayDate(scanDate);
+      const detectedEkspedisi = detectEkspedisi(cleanResi, courierRules);
+      const ekspedisiTag = detectedEkspedisi ? ` · ${detectedEkspedisi}` : '';
       inFlightCodesRef.current.add(normalizedKey);
       // Instant barcode-gun feedback: sharp "TIT!" beep + immediate green flash on camera
       playToneFeedback('saved', soundEnabled);
@@ -220,7 +232,7 @@ export default function App() {
         kind: 'saving',
         resi: cleanResi,
         message: 'SUKSES terbaca · menyimpan ke Sheets...',
-        detail: `${scanDateDmy}${formatTag}`,
+        detail: `${scanDateDmy}${ekspedisiTag}${formatTag}`,
         timestamp: timeLabel,
       });
 
@@ -241,25 +253,30 @@ export default function App() {
             );
             return has ? prev : [...prev, result.existing];
           });
+          const existingEkspedisi = result.existing.ekspedisi
+            ? ` · ${result.existing.ekspedisi}`
+            : '';
           playToneFeedback('duplicate', soundEnabled);
           setLastFeedback({
             id: Date.now(),
             kind: 'duplicate',
             resi: result.existing.resi,
             message: 'Resi sudah pernah discan!',
-            detail: `Tercatat ${formatDisplayDate(result.existing.dateIso)} · Baris ${result.existing.rowNumber}`,
+            detail: `Tercatat ${formatDisplayDate(result.existing.dateIso)} · Baris ${result.existing.rowNumber}${existingEkspedisi}`,
             timestamp: timeLabel,
           });
           return;
         }
 
-        setRecords((prev) => [...prev, result.record]);
+        const savedEkspedisi = result.record.ekspedisi || detectedEkspedisi;
+        const savedEkspedisiTag = savedEkspedisi ? ` · ${savedEkspedisi}` : '';
+        setRecords((prev) => [...prev, { ...result.record, ekspedisi: savedEkspedisi }]);
         setLastFeedback({
           id: Date.now(),
           kind: 'saved',
           resi: result.record.resi,
           message: 'Berhasil disimpan ke Google Sheets',
-          detail: `${formatDisplayDate(result.record.dateIso)} · Baris ${result.record.rowNumber}${formatTag}`,
+          detail: `${formatDisplayDate(result.record.dateIso)} · Baris ${result.record.rowNumber}${savedEkspedisiTag}${formatTag}`,
           timestamp: timeLabel,
         });
       } catch (err) {
@@ -279,7 +296,7 @@ export default function App() {
         inFlightCodesRef.current.delete(normalizedKey);
       }
     },
-    [connection, soundEnabled]
+    [connection, soundEnabled, courierRules]
   );
 
   const handleRequestDelete = (record: ScanRecord) => {
