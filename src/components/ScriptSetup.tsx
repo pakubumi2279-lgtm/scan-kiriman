@@ -22,14 +22,26 @@ import {
 } from '../lib/courier';
 import { CourierRule, ScanRecord } from '../types';
 
+interface ScriptMeta {
+  scriptVersion: number | null;
+  hasDatabaseTab: boolean | null;
+  sheetNames: string[];
+}
+
 interface ScriptSetupProps {
   currentConnection: ScriptConnectionInfo | null;
   totalRows: number;
-  rulesCount?: number;
+  courierRules?: CourierRule[];
+  scriptVersion?: number | null;
+  hasDatabaseTab?: boolean | null;
+  sheetNames?: string[];
+  isRefreshing?: boolean;
+  onRefresh?: () => void;
   onConnected: (
     info: ScriptConnectionInfo,
     records: ScanRecord[],
-    courierRules: CourierRule[]
+    courierRules: CourierRule[],
+    meta?: ScriptMeta
   ) => void;
   onDisconnect: () => void;
   compact?: boolean;
@@ -38,7 +50,12 @@ interface ScriptSetupProps {
 export function ScriptSetup({
   currentConnection,
   totalRows,
-  rulesCount = 0,
+  courierRules = [],
+  scriptVersion = null,
+  hasDatabaseTab = null,
+  sheetNames = [],
+  isRefreshing = false,
+  onRefresh,
   onConnected,
   onDisconnect,
   compact = false,
@@ -73,7 +90,12 @@ export function ScriptSetup({
           sheetTitle: result.sheetTitle,
         },
         result.records,
-        result.courierRules
+        result.courierRules,
+        {
+          scriptVersion: result.scriptVersion,
+          hasDatabaseTab: result.hasDatabaseTab,
+          sheetNames: result.sheetNames,
+        }
       );
     } catch (err) {
       setErrorMsg(
@@ -166,23 +188,96 @@ export function ScriptSetup({
                 Tab: {currentConnection.sheetTitle}
                 <span aria-hidden="true"> · </span>
                 {totalRows} resi tersimpan
-                {rulesCount > 0 && (
+                {courierRules.length > 0 && (
                   <>
                     <span aria-hidden="true"> · </span>
-                    {rulesCount} aturan DATABASE
+                    {courierRules.length} kata kunci DATABASE
                   </>
                 )}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onDisconnect}
-            className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            Ganti Link Spreadsheet
-          </button>
+          {/* Live DATABASE diagnostic so user immediately knows if rules are loaded */}
+          {!isRefreshing && scriptVersion === null && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed"
+            >
+              Apps Script di spreadsheet Anda masih <span className="font-semibold">versi lama</span> sehingga tab{' '}
+              <span className="font-mono font-semibold">DATABASE</span> (misal kata kunci{' '}
+              <span className="font-mono">C1 → LION</span>) belum terkirim ke aplikasi. Salin kode terbaru di bawah, lalu di Apps Script pilih{' '}
+              <span className="font-semibold">Terapkan → Kelola deployment → Edit → Versi baru</span>.
+            </div>
+          )}
+
+          {!isRefreshing && scriptVersion !== null && hasDatabaseTab === false && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed"
+            >
+              Tab bernama <span className="font-mono font-semibold">DATABASE</span> belum ditemukan di spreadsheet ini
+              {sheetNames.length > 0 && (
+                <> (tab yang ada: <span className="font-mono">{sheetNames.join(', ')}</span>)</>
+              )}
+              . Beri nama tab daftar kode kurir Anda <span className="font-mono font-semibold">DATABASE</span>.
+            </div>
+          )}
+
+          {!isRefreshing &&
+            scriptVersion !== null &&
+            hasDatabaseTab === true &&
+            courierRules.length === 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
+                Tab <span className="font-mono font-semibold">DATABASE</span> ditemukan, tetapi belum ada kata kunci yang terbaca. Isi Kolom A (kata kunci, contoh <span className="font-mono">C1</span>) dan Kolom B (ekspedisi, contoh <span className="font-mono">LION</span>).
+              </div>
+            )}
+
+          {courierRules.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 space-y-1">
+              <p className="text-[11px] font-semibold text-slate-700">
+                Kata kunci aktif dari tab DATABASE ({courierRules.length}):
+              </p>
+              <p className="text-xs font-mono text-teal-900 leading-relaxed break-words">
+                {courierRules.slice(0, 20).map((r, idx) => (
+                  <span key={`${r.prefix}-${idx}`}>
+                    {idx > 0 && (
+                      <span className="text-slate-400" aria-hidden="true">
+                        {' · '}
+                      </span>
+                    )}
+                    {r.prefix}→{r.name}
+                  </span>
+                ))}
+                {courierRules.length > 20 && (
+                  <span className="text-slate-500"> · +{courierRules.length - 20} lainnya</span>
+                )}
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={isRefreshing}
+                onClick={onRefresh}
+                className="min-h-[44px] px-4 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+                />
+                <span>Muat Ulang DATABASE</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onDisconnect}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              Ganti Link Spreadsheet
+            </button>
+          </div>
         </div>
       )}
 

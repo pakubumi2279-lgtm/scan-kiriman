@@ -14,7 +14,7 @@ import {
   ScriptConnectionInfo,
   updateScriptEkspedisi,
 } from './lib/appsScript';
-import { detectEkspedisi } from './lib/courier';
+import { detectEkspedisi, mergeCourierRules } from './lib/courier';
 import {
   formatDisplayDate,
   getNowTimeLabel,
@@ -23,12 +23,14 @@ import {
   unlockAudio,
 } from './lib/dateAndAudio';
 import { ScriptSetup } from './components/ScriptSetup';
+import { CourierRulesManager } from './components/CourierRulesManager';
 import { BarcodeScanner } from './components/BarcodeScanner';
 import { ScanHistory } from './components/ScanHistory';
 import { ConfirmModal } from './components/ConfirmModal';
 
 const STORAGE_CONNECTION_KEY = 'scan_resi_apps_script_v1';
 const STORAGE_SOUND_KEY = 'scan_resi_sound_enabled_v1';
+const STORAGE_APP_RULES_KEY = 'scan_resi_courier_rules_v1';
 
 function readStoredConnection(): ScriptConnectionInfo | null {
   try {
@@ -53,12 +55,44 @@ function readStoredSound(): boolean {
   }
 }
 
+function readStoredAppRules(): CourierRule[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_APP_RULES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is CourierRule =>
+          typeof item === 'object' &&
+          item !== null &&
+          typeof (item as CourierRule).prefix === 'string' &&
+          typeof (item as CourierRule).name === 'string'
+      )
+      .map((r) => ({
+        prefix: r.prefix.trim().toUpperCase(),
+        name: r.name.trim().toUpperCase(),
+      }))
+      .filter((r) => r.prefix.length > 0 && r.name.length > 0);
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [connection, setConnection] = useState<ScriptConnectionInfo | null>(() =>
     readStoredConnection()
   );
   const [records, setRecords] = useState<ScanRecord[]>([]);
-  const [courierRules, setCourierRules] = useState<CourierRule[]>([]);
+  const [appRules, setAppRules] = useState<CourierRule[]>(() =>
+    readStoredAppRules()
+  );
+  const [sheetRules, setSheetRules] = useState<CourierRule[]>([]);
+  const [scriptMeta, setScriptMeta] = useState<{
+    scriptVersion: number | null;
+    hasDatabaseTab: boolean | null;
+    sheetNames: string[];
+  }>({ scriptVersion: null, hasDatabaseTab: null, sheetNames: [] });
   const [isLoadingRows, setIsLoadingRows] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -76,10 +110,19 @@ export default function App() {
     null
   );
 
+  const effectiveRules = useMemo(
+    () => mergeCourierRules(appRules, sheetRules),
+    [appRules, sheetRules]
+  );
+
   // Track in-flight codes so rapid duplicate scans never double-write
   const inFlightCodesRef = useRef<Set<string>>(new Set());
   const recordsRef = useRef<ScanRecord[]>(records);
   recordsRef.current = records;
+  const courierRulesRef = useRef<CourierRule[]>(effectiveRules);
+  courierRulesRef.current = effectiveRules;
+  const appRulesRef = useRef<CourierRule[]>(appRules);
+  appRulesRef.current = appRules;
 
   // Keep todayIso fresh if the phone stays open past midnight
   useEffect(() => {
@@ -96,19 +139,48 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
+  const handleSaveAppRules = useCallback(
+    (nextRules: CourierRule[]) => {
+      setAppRules(nextRules);
+      try {
+        localStorage.setItem(STORAGE_APP_RULES_KEY, JSON.stringify(nextRules));
+      } catch {
+        // Ignore storage error
+      }
+      const merged = mergeCourierRules(nextRules, sheetRules);
+      // Immediately enrich any blank rows already displayed in Riwayat Scan
+      setRecords((prev) =>
+        prev.map((r) => {
+          const existing = (r.ekspedisi || '').trim();
+          if (existing) return r;
+          return {
+            ...r,
+            ekspedisi: detectEkspedisi(r.resi, merged),
+          };
+        })
+      );
+    },
+    [sheetRules]
+  );
+
   const loadRows = useCallback(async (info: ScriptConnectionInfo) => {
     setIsLoadingRows(true);
     setLoadError(null);
     try {
       const result = await listScriptRows(info.scriptUrl);
+      const merged = mergeCourierRules(appRulesRef.current, result.courierRules);
       const enriched = result.records.map((r) => ({
         ...r,
         ekspedisi:
-          (r.ekspedisi || '').trim() ||
-          detectEkspedisi(r.resi, result.courierRules),
+          (r.ekspedisi || '').trim() || detectEkspedisi(r.resi, merged),
       }));
       setRecords(enriched);
-      setCourierRules(result.courierRules);
+      setSheetRules(result.courierRules);
+      setScriptMeta({
+        scriptVersion: result.scriptVersion,
+        hasDatabaseTab: result.hasDatabaseTab,
+        sheetNames: result.sheetNames,
+      });
       if (
         result.spreadsheetTitle !== info.spreadsheetTitle ||
         result.sheetTitle !== info.sheetTitle
@@ -147,16 +219,25 @@ export default function App() {
   const handleConnected = (
     info: ScriptConnectionInfo,
     initialRecords: ScanRecord[],
-    initialRules: CourierRule[]
+    initialRules: CourierRule[],
+    meta?: {
+      scriptVersion: number | null;
+      hasDatabaseTab: boolean | null;
+      sheetNames: string[];
+    }
   ) => {
+    const merged = mergeCourierRules(appRulesRef.current, initialRules);
     const enriched = initialRecords.map((r) => ({
       ...r,
       ekspedisi:
-        (r.ekspedisi || '').trim() || detectEkspedisi(r.resi, initialRules),
+        (r.ekspedisi || '').trim() || detectEkspedisi(r.resi, merged),
     }));
     setConnection(info);
     setRecords(enriched);
-    setCourierRules(initialRules);
+    setSheetRules(initialRules);
+    setScriptMeta(
+      meta || { scriptVersion: null, hasDatabaseTab: null, sheetNames: [] }
+    );
     setLoadError(null);
     setLastFeedback(null);
     try {
@@ -171,7 +252,8 @@ export default function App() {
   const handleDisconnect = () => {
     setConnection(null);
     setRecords([]);
-    setCourierRules([]);
+    setSheetRules([]);
+    setScriptMeta({ scriptVersion: null, hasDatabaseTab: null, sheetNames: [] });
     setLoadError(null);
     setLastFeedback(null);
     try {
@@ -234,7 +316,7 @@ export default function App() {
 
       const scanDate = getTodayIso();
       const scanDateDmy = formatDisplayDate(scanDate);
-      const detectedEkspedisi = detectEkspedisi(cleanResi, courierRules);
+      const detectedEkspedisi = detectEkspedisi(cleanResi, courierRulesRef.current);
       const ekspedisiTag = detectedEkspedisi ? ` · ${detectedEkspedisi}` : '';
       inFlightCodesRef.current.add(normalizedKey);
       // Instant barcode-gun feedback: sharp "TIT!" beep + immediate green flash on camera
@@ -309,7 +391,7 @@ export default function App() {
         inFlightCodesRef.current.delete(normalizedKey);
       }
     },
-    [connection, soundEnabled, courierRules]
+    [connection, soundEnabled]
   );
 
   const handleUpdateEkspedisi = useCallback(
@@ -440,11 +522,21 @@ export default function App() {
             {/* Desktop view */}
             <div className="hidden lg:block">
               {desktopSection === 'sheet' ? (
-                <div className="max-w-2xl">
+                <div className="max-w-2xl space-y-5">
+                  <CourierRulesManager
+                    appRules={appRules}
+                    sheetRules={sheetRules}
+                    onSaveAppRules={handleSaveAppRules}
+                  />
                   <ScriptSetup
                     currentConnection={connection}
                     totalRows={records.length}
-                    rulesCount={courierRules.length}
+                    courierRules={sheetRules}
+                    scriptVersion={scriptMeta.scriptVersion}
+                    hasDatabaseTab={scriptMeta.hasDatabaseTab}
+                    sheetNames={scriptMeta.sheetNames}
+                    isRefreshing={isLoadingRows}
+                    onRefresh={() => void loadRows(connection)}
                     onConnected={handleConnected}
                     onDisconnect={handleDisconnect}
                     compact
@@ -469,7 +561,7 @@ export default function App() {
                   <div className="col-span-7">
                     <ScanHistory
                       records={records}
-                      courierRules={courierRules}
+                      courierRules={effectiveRules}
                       selectedDate={selectedDate}
                       onSelectDate={setSelectedDate}
                       isLoading={isLoadingRows}
@@ -503,7 +595,7 @@ export default function App() {
               {mobileTab === 'riwayat' && (
                 <ScanHistory
                   records={records}
-                  courierRules={courierRules}
+                  courierRules={effectiveRules}
                   selectedDate={selectedDate}
                   onSelectDate={setSelectedDate}
                   isLoading={isLoadingRows}
@@ -515,14 +607,26 @@ export default function App() {
               )}
 
               {mobileTab === 'sheet' && (
-                <ScriptSetup
-                  currentConnection={connection}
-                  totalRows={records.length}
-                  rulesCount={courierRules.length}
-                  onConnected={handleConnected}
-                  onDisconnect={handleDisconnect}
-                  compact
-                />
+                <div className="space-y-4">
+                  <CourierRulesManager
+                    appRules={appRules}
+                    sheetRules={sheetRules}
+                    onSaveAppRules={handleSaveAppRules}
+                  />
+                  <ScriptSetup
+                    currentConnection={connection}
+                    totalRows={records.length}
+                    courierRules={sheetRules}
+                    scriptVersion={scriptMeta.scriptVersion}
+                    hasDatabaseTab={scriptMeta.hasDatabaseTab}
+                    sheetNames={scriptMeta.sheetNames}
+                    isRefreshing={isLoadingRows}
+                    onRefresh={() => void loadRows(connection)}
+                    onConnected={handleConnected}
+                    onDisconnect={handleDisconnect}
+                    compact
+                  />
+                </div>
               )}
             </div>
           </>

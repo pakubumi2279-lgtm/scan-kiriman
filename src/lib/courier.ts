@@ -53,9 +53,20 @@ export const DEFAULT_COURIER_RULES: CourierRule[] = [
 ];
 
 /**
+ * Splits a prefix cell (e.g. "C1", "C1*", "C1, C2", "LP / LION") into clean uppercase prefixes.
+ */
+function expandPrefixes(rawPrefix: string): string[] {
+  return rawPrefix
+    .split(/[,;/|]+/)
+    .map((part) => part.replace(/[*%?]+/g, '').trim().toUpperCase())
+    .filter((part) => part.length > 0);
+}
+
+/**
  * Matches a resi string automatically without needing any Google Sheets formula:
  * 1. If the resi contains only digits (0-9), returns "JNE".
- * 2. Matches user rules from tab "DATABASE" (longest prefix wins, case-insensitive).
+ * 2. Matches user rules from tab "DATABASE" (longest keyword wins, case-insensitive,
+ *    supports trailing wildcards like "C1*" and multi-keyword cells like "C1, C2").
  * 3. Falls back to built-in Indonesian courier defaults (longest prefix wins).
  */
 export function detectEkspedisi(
@@ -72,19 +83,24 @@ export function detectEkspedisi(
 
   const upper = clean.toUpperCase();
 
-  // 1. Highest priority: custom rules from user's DATABASE tab
-  const sortedUserRules = [...rules]
-    .filter((r) => r.prefix.trim().length > 0 && r.name.trim().length > 0)
-    .sort((a, b) => b.prefix.trim().length - a.prefix.trim().length);
+  // 1. Highest priority: custom keyword rules from user's DATABASE tab
+  const expandedUserRules: Array<{ prefix: string; name: string }> = [];
+  for (const r of rules) {
+    const name = r.name.trim().toUpperCase();
+    if (!name) continue;
+    for (const p of expandPrefixes(r.prefix)) {
+      expandedUserRules.push({ prefix: p, name });
+    }
+  }
+  expandedUserRules.sort((a, b) => b.prefix.length - a.prefix.length);
 
-  for (const rule of sortedUserRules) {
-    const prefixUpper = rule.prefix.trim().toUpperCase();
-    if (upper.startsWith(prefixUpper)) {
-      return rule.name.trim().toUpperCase();
+  for (const rule of expandedUserRules) {
+    if (upper.startsWith(rule.prefix)) {
+      return rule.name;
     }
   }
 
-  // 2. Automatic built-in fallback so scanning fills EKPEDISI even without DATABASE entries
+  // 2. Automatic built-in fallback for common couriers
   const sortedDefaults = [...DEFAULT_COURIER_RULES].sort(
     (a, b) => b.prefix.length - a.prefix.length
   );
@@ -104,7 +120,7 @@ export function getAllEkspedisiNames(
   rules: CourierRule[],
   existingNames: string[]
 ): string[] {
-  const set = new Set<string>(['JNE', 'SPX']);
+  const set = new Set<string>(['JNE', 'SPX', 'LION']);
   for (const r of rules) {
     const name = r.name.trim().toUpperCase();
     if (name) set.add(name);
@@ -117,4 +133,196 @@ export function getAllEkspedisiNames(
     if (clean) set.add(clean);
   }
   return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Merges in-app keyword rules (higher priority) with rules fetched from
+ * the spreadsheet's DATABASE tab so both work seamlessly together.
+ */
+export function mergeCourierRules(
+  appRules: CourierRule[],
+  sheetRules: CourierRule[]
+): CourierRule[] {
+  const seen = new Set<string>();
+  const merged: CourierRule[] = [];
+
+  const pushRule = (r: CourierRule) => {
+    const name = r.name.trim().toUpperCase();
+    if (!name) return;
+    for (const p of expandPrefixes(r.prefix)) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        merged.push({ prefix: p, name });
+      }
+    }
+  };
+
+  for (const r of appRules) pushRule(r);
+  for (const r of sheetRules) pushRule(r);
+
+  return merged.sort((a, b) => b.prefix.length - a.prefix.length);
+}
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+const PREFIX_HEADERS = new Set([
+  'KODE',
+  'PREFIX',
+  'HURUF',
+  'HURUF DEPAN',
+  'KODE DEPAN',
+  'KATA KUNCI',
+  'KEYWORD',
+  'AWALAN',
+]);
+const NAME_HEADERS = new Set([
+  'EKSPEDISI',
+  'EKPEDISI',
+  'EXPEDISI',
+  'KURIR',
+  'NAMA EKSPEDISI',
+  'NAMA KURIR',
+  'COURIER',
+]);
+
+/**
+ * Parses rows pasted directly from Google Sheets/Excel or typed as:
+ * "C1<TAB>LION", "C1, LION", "C1; LION", "C1 -> LION", or "C1 = LION".
+ * Auto-detects reversed header rows (e.g. "EKSPEDISI | KODE").
+ */
+export function parsePastedCourierRules(rawText: string): CourierRule[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (lines.length === 0) return [];
+
+  const splitRow = (line: string): [string, string] => {
+    if (line.includes('\t')) {
+      const [a = '', b = ''] = line.split('\t');
+      return [a.trim(), b.trim()];
+    }
+    if (line.includes('->')) {
+      const [a = '', b = ''] = line.split('->');
+      return [a.trim(), b.trim()];
+    }
+    if (line.includes('→')) {
+      const [a = '', b = ''] = line.split('→');
+      return [a.trim(), b.trim()];
+    }
+    if (line.includes('=')) {
+      const [a = '', b = ''] = line.split('=');
+      return [a.trim(), b.trim()];
+    }
+    if (line.includes(':')) {
+      const [a = '', b = ''] = line.split(':');
+      return [a.trim(), b.trim()];
+    }
+    if (line.includes(';')) {
+      const [a = '', b = ''] = line.split(';');
+      return [a.trim(), b.trim()];
+    }
+    if (line.includes(',')) {
+      const cols = parseCsvLine(line);
+      return [(cols[0] || '').trim(), (cols[1] || '').trim()];
+    }
+    return [line.trim(), ''];
+  };
+
+  let reversed = false;
+  let startIdx = 0;
+  const [hA, hB] = splitRow(lines[0]).map((s) => s.toUpperCase());
+  const aIsPrefix = PREFIX_HEADERS.has(hA);
+  const bIsPrefix = PREFIX_HEADERS.has(hB);
+  const aIsName = NAME_HEADERS.has(hA);
+  const bIsName = NAME_HEADERS.has(hB);
+  if (aIsName && bIsPrefix) {
+    reversed = true;
+    startIdx = 1;
+  } else if (aIsPrefix || bIsName || aIsName || bIsPrefix) {
+    startIdx = 1;
+  }
+
+  const out: CourierRule[] = [];
+  const seen = new Set<string>();
+  for (let i = startIdx; i < lines.length; i++) {
+    const [colA, colB] = splitRow(lines[i]);
+    const rawPrefix = reversed ? colB : colA;
+    const rawName = reversed ? colA : colB;
+    if (!rawPrefix) continue;
+    const name = (rawName || rawPrefix).toUpperCase();
+    for (const p of expandPrefixes(rawPrefix)) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        out.push({ prefix: p, name });
+      }
+    }
+  }
+  return out.sort((a, b) => b.prefix.length - a.prefix.length);
+}
+
+export function extractSpreadsheetId(rawUrlOrId: string): string | null {
+  const trimmed = rawUrlOrId.trim();
+  const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/);
+  if (match?.[1]) return match[1];
+  if (/^[a-zA-Z0-9_-]{25,}$/.test(trimmed)) return trimmed;
+  return null;
+}
+
+/**
+ * Fetches tab "DATABASE" directly from a Google Sheet that is shared as
+ * "Anyone with the link can view" — works WITHOUT Apps Script.
+ */
+export async function fetchPublicDatabaseRules(
+  spreadsheetUrlOrId: string,
+  tabName = 'DATABASE'
+): Promise<CourierRule[]> {
+  const id = extractSpreadsheetId(spreadsheetUrlOrId);
+  if (!id) {
+    throw new Error(
+      'Link Google Sheets belum sesuai. Salin link dari browser (https://docs.google.com/spreadsheets/d/...).'
+    );
+  }
+  const url = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`;
+  const res = await fetch(url, { method: 'GET', redirect: 'follow' });
+  if (!res.ok) {
+    throw new Error(
+      'Tidak dapat membaca tab DATABASE. Pastikan akses spreadsheet diatur ke "Siapa saja yang memiliki link dapat melihat", atau copy-paste isi tabel langsung ke kotak di bawah.'
+    );
+  }
+  const text = await res.text();
+  if (/^\s*<!doctype html/i.test(text) || /<html/i.test(text)) {
+    throw new Error(
+      'Spreadsheet masih dikunci (Privat). Ubah berbagi ke "Siapa saja yang memiliki link", atau copy-paste isi tabel DATABASE ke kotak di bawah.'
+    );
+  }
+  const parsed = parsePastedCourierRules(text);
+  if (parsed.length === 0) {
+    throw new Error(
+      `Tab "${tabName}" tidak berisi kata kunci yang terbaca. Pastikan Kolom A = kata kunci (contoh: C1) dan Kolom B = ekspedisi (contoh: LION).`
+    );
+  }
+  return parsed;
 }

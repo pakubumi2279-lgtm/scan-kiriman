@@ -28,52 +28,68 @@ export const APPS_SCRIPT_TEMPLATE = `function getMainSheet_() {
   return main;
 }
 
-function getCourierRules_() {
+function getDatabaseInfo_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheets = ss.getSheets();
   var db = null;
+  var sheetNames = [];
   for (var i = 0; i < sheets.length; i++) {
-    if (String(sheets[i].getName()).trim().toUpperCase() === 'DATABASE') {
+    var name = String(sheets[i].getName()).trim();
+    sheetNames.push(name);
+    if (name.toUpperCase() === 'DATABASE') {
       db = sheets[i];
-      break;
     }
   }
-  if (!db || db.getLastRow() === 0) return [];
+  if (!db || db.getLastRow() === 0) {
+    return { hasDatabaseTab: Boolean(db), sheetNames: sheetNames, rules: [] };
+  }
 
   var values = db.getDataRange().getDisplayValues();
   var rules = [];
-  for (var r = 0; r < values.length; r++) {
+  var reversed = false;
+  var headerWordsPrefix = ['KODE', 'PREFIX', 'HURUF', 'HURUF DEPAN', 'KODE DEPAN', 'KATA KUNCI', 'KEYWORD', 'AWALAN'];
+  var headerWordsName = ['EKSPEDISI', 'EKPEDISI', 'EXPEDISI', 'KURIR', 'NAMA EKSPEDISI', 'NAMA KURIR', 'COURIER'];
+
+  var startRow = 0;
+  if (values.length > 0) {
+    var hA = String(values[0][0] || '').trim().toUpperCase();
+    var hB = String(values[0][1] || '').trim().toUpperCase();
+    var aIsPrefix = headerWordsPrefix.indexOf(hA) !== -1;
+    var bIsPrefix = headerWordsPrefix.indexOf(hB) !== -1;
+    var aIsName = headerWordsName.indexOf(hA) !== -1;
+    var bIsName = headerWordsName.indexOf(hB) !== -1;
+    if (aIsName && bIsPrefix) {
+      reversed = true;
+      startRow = 1;
+    } else if (aIsPrefix || bIsName || aIsName || bIsPrefix) {
+      startRow = 1;
+    }
+  }
+
+  for (var r = startRow; r < values.length; r++) {
     var colA = String(values[r][0] || '').trim();
     var colB = String(values[r][1] || '').trim();
-    if (!colA) continue;
-    var upperA = colA.toUpperCase();
-    var upperB = colB.toUpperCase();
-    if (
-      r === 0 &&
-      (upperA === 'KODE' ||
-        upperA === 'PREFIX' ||
-        upperA === 'HURUF' ||
-        upperA === 'HURUF DEPAN' ||
-        upperA === 'KODE DEPAN' ||
-        upperA === 'EKSPEDISI' ||
-        upperA === 'EKPEDISI' ||
-        upperA === 'EXPEDISI' ||
-        upperA === 'KURIR' ||
-        upperB === 'EKSPEDISI' ||
-        upperB === 'EKPEDISI' ||
-        upperB === 'EXPEDISI' ||
-        upperB === 'KURIR' ||
-        upperB === 'NAMA EKSPEDISI')
-    ) {
-      continue;
+    var rawPrefix = reversed ? colB : colA;
+    var rawName = reversed ? colA : colB;
+    if (!rawPrefix) continue;
+    var finalName = (rawName || rawPrefix).toUpperCase();
+    var parts = rawPrefix.split(/[,;/|]+/);
+    for (var p = 0; p < parts.length; p++) {
+      var cleanPrefix = String(parts[p] || '').replace(/[*%?]+/g, '').trim().toUpperCase();
+      if (cleanPrefix) {
+        rules.push({ prefix: cleanPrefix, name: finalName });
+      }
     }
-    rules.push({ prefix: colA, name: colB || colA });
   }
-  // Longest prefix matches first (e.g. SPXID before SPX)
+  // Longest keyword matches first (e.g. SPXID before SPX, C12 before C1)
   rules.sort(function (a, b) {
     return b.prefix.length - a.prefix.length;
   });
-  return rules;
+  return { hasDatabaseTab: true, sheetNames: sheetNames, rules: rules };
+}
+
+function getCourierRules_() {
+  return getDatabaseInfo_().rules;
 }
 
 function detectEkspedisi_(resi, rules) {
@@ -82,9 +98,9 @@ function detectEkspedisi_(resi, rules) {
   if (/^[0-9]+$/.test(clean)) return 'JNE';
   var upper = clean.toUpperCase();
   for (var i = 0; i < rules.length; i++) {
-    var p = String(rules[i].prefix || '').trim().toUpperCase();
+    var p = String(rules[i].prefix || '').replace(/[*%?]+/g, '').trim().toUpperCase();
     if (p && upper.indexOf(p) === 0) {
-      return String(rules[i].name || '').trim();
+      return String(rules[i].name || '').trim().toUpperCase();
     }
   }
   return '';
@@ -99,7 +115,8 @@ function jsonOut_(obj) {
 function doGet(e) {
   try {
     var sheet = getMainSheet_();
-    var rules = getCourierRules_();
+    var dbInfo = getDatabaseInfo_();
+    var rules = dbInfo.rules;
     var values = sheet.getDataRange().getDisplayValues();
     var rows = [];
     for (var i = 1; i < values.length; i++) {
@@ -119,6 +136,9 @@ function doGet(e) {
     }
     return jsonOut_({
       ok: true,
+      version: 3,
+      hasDatabaseTab: dbInfo.hasDatabaseTab,
+      sheetNames: dbInfo.sheetNames,
       spreadsheetTitle: SpreadsheetApp.getActiveSpreadsheet().getName(),
       sheetTitle: sheet.getName(),
       courierRules: rules,
@@ -210,6 +230,9 @@ export interface ScriptListResponse {
   sheetTitle: string;
   records: ScanRecord[];
   courierRules: CourierRule[];
+  scriptVersion: number | null;
+  hasDatabaseTab: boolean | null;
+  sheetNames: string[];
 }
 
 export type ScriptAddResult =
@@ -241,6 +264,9 @@ export async function listScriptRows(
   let data: {
     ok?: boolean;
     error?: string;
+    version?: number;
+    hasDatabaseTab?: boolean;
+    sheetNames?: string[];
     spreadsheetTitle?: string;
     sheetTitle?: string;
     courierRules?: CourierRule[];
@@ -280,6 +306,10 @@ export async function listScriptRows(
     spreadsheetTitle: data.spreadsheetTitle || 'Google Sheets',
     sheetTitle: data.sheetTitle || 'Sheet1',
     courierRules: Array.isArray(data.courierRules) ? data.courierRules : [],
+    scriptVersion: typeof data.version === 'number' ? data.version : null,
+    hasDatabaseTab:
+      typeof data.hasDatabaseTab === 'boolean' ? data.hasDatabaseTab : null,
+    sheetNames: Array.isArray(data.sheetNames) ? data.sheetNames : [],
     records,
   };
 }
