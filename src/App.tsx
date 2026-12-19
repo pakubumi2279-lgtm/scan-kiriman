@@ -12,14 +12,18 @@ import {
 import {
   addScriptRow,
   deleteScriptRow,
+  listScriptRows,
   ScriptConnectionInfo,
+  ScriptListResponse,
   updateScriptEkspedisi,
 } from './lib/appsScript';
 import {
   approveDeleteRequest,
   auth,
+  backfillScanSheetRowsInFirestore,
   createScanInFirestore,
   deleteScanInFirestore,
+  deleteScansBatchInFirestore,
   isVerifiedOwner,
   OWNER_EMAIL,
   rejectDeleteRequest,
@@ -49,6 +53,73 @@ import { DeleteRequestModal } from './components/DeleteRequestModal';
 
 const STORAGE_CONNECTION_KEY = 'scan_resi_apps_script_v1';
 const STORAGE_SOUND_KEY = 'scan_resi_sound_enabled_v1';
+const STORAGE_KNOWN_SHEET_PREFIX = 'scan_resi_known_sheet_v1_';
+const MAX_KNOWN_SHEET_RESIS = 5000;
+const FRESH_SCAN_GRACE_MS = 60_000;
+const SHEET_POLL_INTERVAL_MS = 25_000;
+const AUTO_SYNC_MIN_GAP_MS = 5_000;
+
+function hashScriptUrl(url: string): string {
+  let hash = 5381;
+  const clean = url.trim();
+  for (let i = 0; i < clean.length; i++) {
+    hash = ((hash << 5) + hash + clean.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+function readKnownSheetResis(scriptUrl: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(
+      `${STORAGE_KNOWN_SHEET_PREFIX}${hashScriptUrl(scriptUrl)}`
+    );
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return new Set();
+    return new Set(
+      arr
+        .map((v) => String(v || '').trim().toUpperCase())
+        .filter((v) => v.length > 0)
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function writeKnownSheetResis(scriptUrl: string, resis: Set<string>): void {
+  try {
+    const list = Array.from(resis);
+    const trimmed =
+      list.length > MAX_KNOWN_SHEET_RESIS
+        ? list.slice(list.length - MAX_KNOWN_SHEET_RESIS)
+        : list;
+    localStorage.setItem(
+      `${STORAGE_KNOWN_SHEET_PREFIX}${hashScriptUrl(scriptUrl)}`,
+      JSON.stringify(trimmed)
+    );
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function addKnownSheetResi(scriptUrl: string, rawResi: string): void {
+  const key = rawResi.trim().toUpperCase();
+  if (!key) return;
+  const current = readKnownSheetResis(scriptUrl);
+  if (!current.has(key)) {
+    current.add(key);
+    writeKnownSheetResis(scriptUrl, current);
+  }
+}
+
+function removeKnownSheetResi(scriptUrl: string, rawResi: string): void {
+  const key = rawResi.trim().toUpperCase();
+  if (!key) return;
+  const current = readKnownSheetResis(scriptUrl);
+  if (current.delete(key)) {
+    writeKnownSheetResis(scriptUrl, current);
+  }
+}
 
 function readStoredConnection(): ScriptConnectionInfo | null {
   try {
@@ -88,7 +159,12 @@ export default function App() {
     useState<ScanRecord | null>(null);
   const [isLoadingRules, setIsLoadingRules] = useState(true);
   const [isLoadingScans, setIsLoadingScans] = useState(true);
+  const [isSyncingSheet, setIsSyncingSheet] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<{
+    tone: 'ok' | 'info' | 'warn';
+    message: string;
+  } | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const [todayIso, setTodayIso] = useState(() => getTodayIso());
@@ -105,10 +181,12 @@ export default function App() {
     null
   );
 
-  // Refs for instant, non-blocking barcode-gun workflow
+  // Refs for instant, non-blocking barcode-gun workflow & safe two-way sync
   const inFlightCodesRef = useRef<Set<string>>(new Set());
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const latestScanIdRef = useRef<number>(0);
+  const isSyncingSheetRef = useRef<boolean>(false);
+  const lastSheetSyncAtRef = useRef<number>(0);
   const recordsRef = useRef<ScanRecord[]>(records);
   recordsRef.current = records;
   const courierRulesRef = useRef<CourierRule[]>(courierRules);
@@ -201,17 +279,212 @@ export default function App() {
     await signOutAccount();
   }, []);
 
-  const handleConnectedSheet = (info: ScriptConnectionInfo) => {
+  const syncWithSpreadsheet = useCallback(
+    async (
+      reason: 'connect' | 'manual' | 'auto',
+      overrideConnection?: ScriptConnectionInfo,
+      initialData?: ScriptListResponse
+    ) => {
+      const activeConn = overrideConnection ?? connectionRef.current;
+      if (!activeConn) return;
+      if (isSyncingSheetRef.current) return;
+
+      const now = Date.now();
+      if (
+        reason === 'auto' &&
+        now - lastSheetSyncAtRef.current < AUTO_SYNC_MIN_GAP_MS
+      ) {
+        return;
+      }
+
+      isSyncingSheetRef.current = true;
+      lastSheetSyncAtRef.current = now;
+      setIsSyncingSheet(true);
+
+      try {
+        const res = initialData ?? (await listScriptRows(activeConn.scriptUrl));
+
+        // Keep stored scriptVersion fresh so outdated v1-v3 warning stays accurate
+        if (
+          res.scriptVersion !== null &&
+          res.scriptVersion !== activeConn.scriptVersion
+        ) {
+          const updatedConn: ScriptConnectionInfo = {
+            ...activeConn,
+            spreadsheetTitle: res.spreadsheetTitle || activeConn.spreadsheetTitle,
+            sheetTitle: res.sheetTitle || activeConn.sheetTitle,
+            scriptVersion: res.scriptVersion,
+          };
+          setConnection(updatedConn);
+          try {
+            localStorage.setItem(
+              STORAGE_CONNECTION_KEY,
+              JSON.stringify(updatedConn)
+            );
+          } catch {
+            // Ignore storage error
+          }
+        }
+
+        const sheetRowByKey = new Map<string, number>();
+        for (const r of res.records) {
+          const key = r.resi.trim().toUpperCase();
+          if (key) {
+            sheetRowByKey.set(key, r.rowNumber);
+          }
+        }
+
+        const knownSet = readKnownSheetResis(activeConn.scriptUrl);
+        const rowBackfills: Array<{ docId: string; sheetRowNumber: number }> = [];
+        const toDelete: ScanRecord[] = [];
+        const checkTime = Date.now();
+
+        for (const rec of recordsRef.current) {
+          const key = rec.resi.trim().toUpperCase();
+          if (!key) continue;
+
+          if (sheetRowByKey.has(key)) {
+            const actualRow = sheetRowByKey.get(key)!;
+            knownSet.add(key);
+            if (
+              isOwnerRef.current &&
+              rec.docId &&
+              rec.sheetRowNumber !== actualRow
+            ) {
+              rowBackfills.push({ docId: rec.docId, sheetRowNumber: actualRow });
+            }
+            continue;
+          }
+
+          // Only the verified owner can commit deletions from Google Sheets -> Firestore
+          if (!isOwnerRef.current) continue;
+          // Protect in-flight and freshly scanned rows that may still be writing to Sheets
+          if (inFlightCodesRef.current.has(key)) continue;
+          if (rec.createdAtMs && checkTime - rec.createdAtMs < FRESH_SCAN_GRACE_MS) {
+            continue;
+          }
+
+          const wasConfirmedInSheet =
+            Boolean(rec.sheetRowNumber && rec.sheetRowNumber > 0) ||
+            knownSet.has(key);
+          if (wasConfirmedInSheet && rec.docId) {
+            toDelete.push(rec);
+          }
+        }
+
+        // Remember every row currently present in Google Sheets
+        for (const key of sheetRowByKey.keys()) {
+          knownSet.add(key);
+        }
+
+        // Safety guard against accidentally wiping many rows when a blank tab is read
+        if (
+          reason === 'auto' &&
+          res.records.length === 0 &&
+          toDelete.length >= 10
+        ) {
+          setSyncNotice({
+            tone: 'warn',
+            message:
+              'Google Sheets tampak kosong. Hapus otomatis massal ditunda agar data aman — periksa tab utama lalu tekan Sinkronkan 2 Arah.',
+          });
+          writeKnownSheetResis(activeConn.scriptUrl, knownSet);
+          return;
+        }
+
+        if (rowBackfills.length > 0 && isOwnerRef.current) {
+          await backfillScanSheetRowsInFirestore(rowBackfills).catch(() => {});
+        }
+
+        if (toDelete.length > 0 && isOwnerRef.current) {
+          await deleteScansBatchInFirestore(
+            toDelete.map((r) => r.docId!)
+          );
+          for (const rec of toDelete) {
+            knownSet.delete(rec.resi.trim().toUpperCase());
+          }
+          setSyncNotice({
+            tone: 'info',
+            message: `${toDelete.length} resi ikut dihapus dari riwayat karena sudah dihapus di Google Sheets.`,
+          });
+        } else if (reason === 'manual') {
+          setSyncNotice({
+            tone: 'ok',
+            message: isOwnerRef.current
+              ? `Riwayat & Google Sheets sudah sinkron (${res.records.length} baris di Sheet).`
+              : `Terhubung ke Google Sheets (${res.records.length} baris). Masuk sebagai pemilik untuk sinkron hapus otomatis.`,
+          });
+        }
+
+        writeKnownSheetResis(activeConn.scriptUrl, knownSet);
+      } catch (err) {
+        if (reason === 'manual') {
+          setSyncNotice({
+            tone: 'warn',
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Gagal menyinkronkan dengan Google Sheets.',
+          });
+        }
+      } finally {
+        isSyncingSheetRef.current = false;
+        setIsSyncingSheet(false);
+      }
+    },
+    []
+  );
+
+  // Automatic Sheet -> Firestore deletion sync for verified owner
+  useEffect(() => {
+    if (!isOwner || !connection || isLoadingScans) return;
+
+    void syncWithSpreadsheet('auto');
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void syncWithSpreadsheet('auto');
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncWithSpreadsheet('auto');
+      }
+    }, SHEET_POLL_INTERVAL_MS);
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [isOwner, connection, isLoadingScans, syncWithSpreadsheet]);
+
+  const handleRefreshAll = useCallback(() => {
+    setRefreshTick((n) => n + 1);
+    if (connectionRef.current) {
+      void syncWithSpreadsheet('manual');
+    }
+  }, [syncWithSpreadsheet]);
+
+  const handleConnectedSheet = (
+    info: ScriptConnectionInfo,
+    initialData?: ScriptListResponse
+  ) => {
     setConnection(info);
     try {
       localStorage.setItem(STORAGE_CONNECTION_KEY, JSON.stringify(info));
     } catch {
       // Ignore storage error
     }
+    void syncWithSpreadsheet('connect', info, initialData);
   };
 
   const handleDisconnectSheet = () => {
     setConnection(null);
+    setSyncNotice(null);
     try {
       localStorage.removeItem(STORAGE_CONNECTION_KEY);
     } catch {
@@ -341,6 +614,7 @@ export default function App() {
                   cleanResi,
                   detectedEkspedisi
                 );
+                addKnownSheetResi(activeConnection.scriptUrl, cleanResi);
                 if (
                   sheetRes.status === 'saved' &&
                   sheetRes.record.rowNumber > 0 &&
@@ -396,12 +670,21 @@ export default function App() {
       const cleanNext = nextEkspedisi.trim().toUpperCase();
       try {
         await updateScanEkspedisiInFirestore(record.docId, cleanNext);
-        if (connection && record.sheetRowNumber && record.sheetRowNumber > 0) {
+        if (connection) {
           void updateScriptEkspedisi(
             connection.scriptUrl,
-            record.sheetRowNumber,
-            cleanNext
-          ).catch(() => {});
+            record.sheetRowNumber || 0,
+            cleanNext,
+            record.resi
+          ).catch((sheetErr) => {
+            setSyncNotice({
+              tone: 'warn',
+              message:
+                sheetErr instanceof Error
+                  ? `Ekspedisi tersimpan di aplikasi, tetapi gagal diubah di Google Sheets: ${sheetErr.message}`
+                  : 'Ekspedisi tersimpan di aplikasi, tetapi gagal diubah di Google Sheets.',
+            });
+          });
         }
       } catch {
         setLoadError(
@@ -412,6 +695,29 @@ export default function App() {
     [connection, isOwner]
   );
 
+  const deleteFromSheetAndNotify = useCallback(
+    async (resi: string, rowNumber?: number) => {
+      const activeConn = connectionRef.current;
+      if (!activeConn) return;
+      try {
+        await deleteScriptRow(activeConn.scriptUrl, rowNumber || 0, resi);
+        removeKnownSheetResi(activeConn.scriptUrl, resi);
+        setSyncNotice({
+          tone: 'info',
+          message: `Resi "${resi}" dihapus dari riwayat & Google Sheets.`,
+        });
+      } catch (sheetErr) {
+        const detail =
+          sheetErr instanceof Error ? sheetErr.message : String(sheetErr);
+        setSyncNotice({
+          tone: 'warn',
+          message: `Resi "${resi}" terhapus di aplikasi, tetapi gagal dihapus di Google Sheets (${detail}). Pastikan kode Apps Script terbaru (v4) sudah di-Deploy ulang.`,
+        });
+      }
+    },
+    []
+  );
+
   const handleRequestDelete = useCallback(
     (record: ScanRecord) => {
       if (!isOwner || !record.docId) return;
@@ -420,21 +726,17 @@ export default function App() {
         title: 'Hapus data scan?',
         description: `Resi "${record.resi}" (${formatDisplayDate(
           record.dateIso
-        )}${record.ekspedisi ? ` · ${record.ekspedisi}` : ''}) akan dihapus permanen oleh pemilik (${OWNER_EMAIL}).`,
+        )}${record.ekspedisi ? ` · ${record.ekspedisi}` : ''}) akan dihapus permanen${
+          connection ? ' dari aplikasi dan Google Sheets' : ''
+        } oleh pemilik (${OWNER_EMAIL}).`,
         confirmLabel: 'Hapus Data',
         tone: 'danger',
         onConfirm: async () => {
           try {
             await deleteScanInFirestore(record.docId!);
-            if (
-              connection &&
-              record.sheetRowNumber &&
-              record.sheetRowNumber > 0
-            ) {
-              void deleteScriptRow(
-                connection.scriptUrl,
-                record.sheetRowNumber
-              ).catch(() => {});
+            if (connection) {
+              removeKnownSheetResi(connection.scriptUrl, record.resi);
+              await deleteFromSheetAndNotify(record.resi, record.sheetRowNumber);
             }
           } catch {
             setLoadError(
@@ -444,7 +746,7 @@ export default function App() {
         },
       });
     },
-    [connection, isOwner]
+    [connection, deleteFromSheetAndNotify, isOwner]
   );
 
   const handleSubmitDeleteRequest = useCallback(
@@ -466,15 +768,12 @@ export default function App() {
           (r) => r.docId === request.scanId
         );
         await approveDeleteRequest(request.scanId);
-        if (
-          connection &&
-          targetRecord?.sheetRowNumber &&
-          targetRecord.sheetRowNumber > 0
-        ) {
-          void deleteScriptRow(
-            connection.scriptUrl,
-            targetRecord.sheetRowNumber
-          ).catch(() => {});
+        if (connection) {
+          removeKnownSheetResi(connection.scriptUrl, request.resi);
+          await deleteFromSheetAndNotify(
+            request.resi,
+            targetRecord?.sheetRowNumber
+          );
         }
       } catch {
         setLoadError(
@@ -482,7 +781,7 @@ export default function App() {
         );
       }
     },
-    [connection, isOwner]
+    [connection, deleteFromSheetAndNotify, isOwner]
   );
 
   const handleRejectDelete = useCallback(
@@ -597,6 +896,10 @@ export default function App() {
               <ScriptSetup
                 currentConnection={connection}
                 totalRows={enrichedRecords.length}
+                isOwner={isOwner}
+                isSyncingSheet={isSyncingSheet}
+                syncNotice={syncNotice}
+                onSyncNow={() => syncWithSpreadsheet('manual')}
                 onConnected={handleConnectedSheet}
                 onDisconnect={handleDisconnectSheet}
                 compact
@@ -627,8 +930,11 @@ export default function App() {
                   selectedDate={selectedDate}
                   onSelectDate={setSelectedDate}
                   isLoading={isLoadingScans}
+                  isSyncingSheet={isSyncingSheet}
                   loadError={loadError}
-                  onRefresh={() => setRefreshTick((n) => n + 1)}
+                  syncNotice={syncNotice}
+                  onDismissSyncNotice={() => setSyncNotice(null)}
+                  onRefresh={handleRefreshAll}
                   onUpdateEkspedisi={handleUpdateEkspedisi}
                   onRequestDelete={handleRequestDelete}
                   onRequestEmployeeDelete={(record) =>
@@ -668,8 +974,11 @@ export default function App() {
               selectedDate={selectedDate}
               onSelectDate={setSelectedDate}
               isLoading={isLoadingScans}
+              isSyncingSheet={isSyncingSheet}
               loadError={loadError}
-              onRefresh={() => setRefreshTick((n) => n + 1)}
+              syncNotice={syncNotice}
+              onDismissSyncNotice={() => setSyncNotice(null)}
+              onRefresh={handleRefreshAll}
               onUpdateEkspedisi={handleUpdateEkspedisi}
               onRequestDelete={handleRequestDelete}
               onRequestEmployeeDelete={(record) =>
@@ -694,6 +1003,10 @@ export default function App() {
               <ScriptSetup
                 currentConnection={connection}
                 totalRows={enrichedRecords.length}
+                isOwner={isOwner}
+                isSyncingSheet={isSyncingSheet}
+                syncNotice={syncNotice}
+                onSyncNow={() => syncWithSpreadsheet('manual')}
                 onConnected={handleConnectedSheet}
                 onDisconnect={handleDisconnectSheet}
                 compact

@@ -13,6 +13,8 @@ export interface ScanRecord {
   resi: string;
   /** Automatically detected courier name (e.g. SPX, JNE, LION) */
   ekspedisi?: string;
+  /** Client epoch ms of Firestore createdAt timestamp (used to guard fresh scans during Sheet sync) */
+  createdAtMs?: number;
 }
 
 export interface CourierRule {

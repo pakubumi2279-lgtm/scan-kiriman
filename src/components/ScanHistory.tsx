@@ -9,6 +9,7 @@ import {
   Trash2,
   AlertCircle,
   Truck,
+  X,
 } from 'lucide-react';
 import { CourierRule, DeleteRequest, ScanRecord } from '../types';
 import { getAllEkspedisiNames } from '../lib/courier';
@@ -29,7 +30,10 @@ interface ScanHistoryProps {
   selectedDate: string;
   onSelectDate: (dateIso: string) => void;
   isLoading: boolean;
+  isSyncingSheet?: boolean;
   loadError: string | null;
+  syncNotice?: { tone: 'ok' | 'info' | 'warn'; message: string } | null;
+  onDismissSyncNotice?: () => void;
   onRefresh: () => void;
   onUpdateEkspedisi: (record: ScanRecord, nextEkspedisi: string) => Promise<void>;
   onRequestDelete: (record: ScanRecord) => void;
@@ -46,7 +50,10 @@ export function ScanHistory({
   selectedDate,
   onSelectDate,
   isLoading,
+  isSyncingSheet = false,
   loadError,
+  syncNotice = null,
+  onDismissSyncNotice,
   onRefresh,
   onUpdateEkspedisi,
   onRequestDelete,
@@ -239,13 +246,13 @@ export function ScanHistory({
             <button
               type="button"
               onClick={onRefresh}
-              disabled={isLoading}
-              aria-label="Muat ulang data spreadsheet"
-              title="Muat ulang dari Google Sheets"
+              disabled={isLoading || isSyncingSheet}
+              aria-label="Muat ulang dan sinkronkan data"
+              title="Muat ulang & sinkronkan dengan Google Sheets"
               className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center justify-center transition-colors disabled:opacity-50"
             >
               <RefreshCw
-                className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`}
+                className={`w-4 h-4 ${isLoading || isSyncingSheet ? 'animate-spin' : ''}`}
               />
             </button>
             <button
@@ -423,6 +430,32 @@ export function ScanHistory({
               );
             })}
           </ul>
+        </div>
+      )}
+
+      {/* Compact two-way sync notice */}
+      {syncNotice && (
+        <div
+          role={syncNotice.tone === 'warn' ? 'alert' : 'status'}
+          className={`mx-4 mt-3 rounded-xl border px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 ${
+            syncNotice.tone === 'warn'
+              ? 'border-amber-300 bg-amber-50 text-amber-950'
+              : syncNotice.tone === 'info'
+                ? 'border-teal-200 bg-teal-50 text-teal-900'
+                : 'border-slate-200 bg-slate-50 text-slate-700'
+          }`}
+        >
+          <span className="leading-relaxed">{syncNotice.message}</span>
+          {onDismissSyncNotice && (
+            <button
+              type="button"
+              onClick={onDismissSyncNotice}
+              aria-label="Tutup pemberitahuan"
+              className="min-h-[28px] min-w-[28px] rounded-lg hover:bg-black/5 flex items-center justify-center shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 

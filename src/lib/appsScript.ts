@@ -136,7 +136,7 @@ function doGet(e) {
     }
     return jsonOut_({
       ok: true,
-      version: 3,
+      version: 4,
       hasDatabaseTab: dbInfo.hasDatabaseTab,
       sheetNames: dbInfo.sheetNames,
       spreadsheetTitle: SpreadsheetApp.getActiveSpreadsheet().getName(),
@@ -193,20 +193,55 @@ function doPost(e) {
     }
 
     if (body.action === 'updateEkspedisi') {
-      var targetRow = Number(body.rowNumber || 0);
+      var targetResiUpdate = String(body.resi || '').trim().toUpperCase();
       var newExp = String(body.ekspedisi || '').trim();
+      var updatedCount = 0;
+      if (targetResiUpdate) {
+        var updValues = sheet.getDataRange().getDisplayValues();
+        for (var u = 1; u < updValues.length; u++) {
+          var rowResiUpdate = String(updValues[u][1] || '').trim().toUpperCase();
+          if (rowResiUpdate === targetResiUpdate) {
+            sheet.getRange(u + 1, 3).setNumberFormat('@').setValue(newExp);
+            updatedCount += 1;
+          }
+        }
+        return jsonOut_({
+          ok: true,
+          status: updatedCount > 0 ? 'updated' : 'not_found',
+          updatedCount: updatedCount,
+          ekspedisi: newExp
+        });
+      }
+      var targetRow = Number(body.rowNumber || 0);
       if (targetRow >= 2 && targetRow <= sheet.getLastRow()) {
         sheet.getRange(targetRow, 3).setNumberFormat('@').setValue(newExp);
         return jsonOut_({ ok: true, status: 'updated', rowNumber: targetRow, ekspedisi: newExp });
       }
-      return jsonOut_({ ok: false, error: 'Nomor baris tidak valid' });
+      return jsonOut_({ ok: false, error: 'Resi atau nomor baris tidak valid' });
     }
 
     if (body.action === 'delete') {
+      var targetResiDel = String(body.resi || '').trim().toUpperCase();
+      var deletedCount = 0;
+      if (targetResiDel) {
+        var delValues = sheet.getDataRange().getDisplayValues();
+        for (var d = delValues.length - 1; d >= 1; d--) {
+          var rowResiDel = String(delValues[d][1] || '').trim().toUpperCase();
+          if (rowResiDel === targetResiDel) {
+            sheet.deleteRow(d + 1);
+            deletedCount += 1;
+          }
+        }
+        return jsonOut_({
+          ok: true,
+          status: deletedCount > 0 ? 'deleted' : 'not_found',
+          deletedCount: deletedCount
+        });
+      }
       var rowNumber = Number(body.rowNumber || 0);
       if (rowNumber >= 2 && rowNumber <= sheet.getLastRow()) {
         sheet.deleteRow(rowNumber);
-        return jsonOut_({ ok: true, status: 'deleted' });
+        return jsonOut_({ ok: true, status: 'deleted', deletedCount: 1 });
       }
       return jsonOut_({ ok: false, error: 'Nomor baris tidak valid' });
     }
@@ -223,6 +258,7 @@ export interface ScriptConnectionInfo {
   scriptUrl: string;
   spreadsheetTitle: string;
   sheetTitle: string;
+  scriptVersion?: number | null;
 }
 
 export interface ScriptListResponse {
@@ -378,7 +414,8 @@ export async function addScriptRow(
 export async function updateScriptEkspedisi(
   scriptUrl: string,
   rowNumber: number,
-  ekspedisi: string
+  ekspedisi: string,
+  resi?: string
 ): Promise<void> {
   const res = await fetch(scriptUrl, {
     method: 'POST',
@@ -389,6 +426,7 @@ export async function updateScriptEkspedisi(
     body: JSON.stringify({
       action: 'updateEkspedisi',
       rowNumber,
+      resi: resi ? resi.trim() : undefined,
       ekspedisi,
     }),
   });
@@ -412,8 +450,9 @@ export async function updateScriptEkspedisi(
 
 export async function deleteScriptRow(
   scriptUrl: string,
-  rowNumber: number
-): Promise<void> {
+  rowNumber: number,
+  resi?: string
+): Promise<{ status: string; deletedCount?: number }> {
   const res = await fetch(scriptUrl, {
     method: 'POST',
     redirect: 'follow',
@@ -423,6 +462,7 @@ export async function deleteScriptRow(
     body: JSON.stringify({
       action: 'delete',
       rowNumber,
+      resi: resi ? resi.trim() : undefined,
     }),
   });
 
@@ -430,8 +470,19 @@ export async function deleteScriptRow(
     throw new Error(`Gagal menghapus baris (kode ${res.status}).`);
   }
 
-  const data = (await res.json()) as { ok?: boolean; error?: string };
+  let data: { ok?: boolean; status?: string; deletedCount?: number; error?: string };
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    throw new Error(
+      'Respon tidak terbaca saat menghapus di spreadsheet. Pastikan Apps Script terbaru sudah di-Deploy ulang (Versi baru).'
+    );
+  }
   if (!data.ok) {
     throw new Error(data.error || 'Gagal menghapus baris di spreadsheet.');
   }
+  return {
+    status: data.status || 'deleted',
+    deletedCount: typeof data.deletedCount === 'number' ? data.deletedCount : undefined,
+  };
 }

@@ -251,6 +251,7 @@ export function subscribeScans(
           rawDate?: string;
           ekspedisi?: string;
           sheetRowNumber?: number;
+          createdAt?: { toMillis?: () => number };
         };
         const resi = String(data.resi || '').trim();
         if (!resi) {
@@ -261,6 +262,10 @@ export function subscribeScans(
           typeof data.sheetRowNumber === 'number' && data.sheetRowNumber > 0
             ? data.sheetRowNumber
             : 0;
+        const createdAtMs =
+          data.createdAt && typeof data.createdAt.toMillis === 'function'
+            ? data.createdAt.toMillis()
+            : undefined;
         list.push({
           docId: snap.id,
           rowNumber: sheetRow > 0 ? sheetRow : index,
@@ -269,6 +274,7 @@ export function subscribeScans(
           dateIso: String(data.dateIso || '').trim(),
           resi,
           ekspedisi: String(data.ekspedisi || '').trim().toUpperCase(),
+          createdAtMs,
         });
         index -= 1;
       });
@@ -380,6 +386,56 @@ export async function deleteScanInFirestore(docId: string): Promise<void> {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteScansBatchInFirestore(
+  docIds: string[]
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  const CHUNK_SIZE = 200; // 2 deletes per scan = 400 ops (< 500 batch limit)
+  try {
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const slice = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const docId of slice) {
+        batch.delete(doc(db, 'scans', docId));
+        batch.delete(doc(db, 'deleteRequests', docId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'scans');
+  }
+}
+
+export async function backfillScanSheetRowsInFirestore(
+  updates: Array<{ docId: string; sheetRowNumber: number }>
+): Promise<void> {
+  const valid = updates.filter(
+    (u) =>
+      Boolean(u.docId) &&
+      Number.isFinite(u.sheetRowNumber) &&
+      Math.floor(u.sheetRowNumber) > 0 &&
+      Math.floor(u.sheetRowNumber) <= 10_000_000
+  );
+  if (valid.length === 0) return;
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
+      const slice = valid.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const item of slice) {
+        batch.update(doc(db, 'scans', item.docId), {
+          sheetRowNumber: Math.floor(item.sheetRowNumber),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'scans');
   }
 }
 

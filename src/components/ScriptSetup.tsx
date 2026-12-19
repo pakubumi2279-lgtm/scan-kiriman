@@ -15,12 +15,17 @@ import {
   isValidAppsScriptUrl,
   listScriptRows,
   ScriptConnectionInfo,
+  ScriptListResponse,
 } from '../lib/appsScript';
 
 interface ScriptSetupProps {
   currentConnection: ScriptConnectionInfo | null;
   totalRows: number;
-  onConnected: (info: ScriptConnectionInfo) => void;
+  isOwner: boolean;
+  isSyncingSheet?: boolean;
+  syncNotice?: { tone: 'ok' | 'info' | 'warn'; message: string } | null;
+  onSyncNow?: () => Promise<void>;
+  onConnected: (info: ScriptConnectionInfo, initialData?: ScriptListResponse) => void;
   onDisconnect: () => void;
   compact?: boolean;
 }
@@ -28,6 +33,10 @@ interface ScriptSetupProps {
 export function ScriptSetup({
   currentConnection,
   totalRows,
+  isOwner,
+  isSyncingSheet = false,
+  syncNotice = null,
+  onSyncNow,
   onConnected,
   onDisconnect,
   compact = false,
@@ -54,11 +63,15 @@ export function ScriptSetup({
     setIsConnecting(true);
     try {
       const result = await listScriptRows(cleanUrl);
-      onConnected({
-        scriptUrl: cleanUrl,
-        spreadsheetTitle: result.spreadsheetTitle,
-        sheetTitle: result.sheetTitle,
-      });
+      onConnected(
+        {
+          scriptUrl: cleanUrl,
+          spreadsheetTitle: result.spreadsheetTitle,
+          sheetTitle: result.sheetTitle,
+          scriptVersion: result.scriptVersion,
+        },
+        result
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -129,13 +142,69 @@ export function ScriptSetup({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onDisconnect}
-            className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-          >
-            Putuskan Google Sheets
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onSyncNow && (
+              <button
+                type="button"
+                disabled={isSyncingSheet}
+                onClick={() => void onSyncNow()}
+                className="min-h-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`}
+                />
+                <span>{isSyncingSheet ? 'Menyinkronkan...' : 'Sinkronkan 2 Arah'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onDisconnect}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              Putuskan Google Sheets
+            </button>
+          </div>
+
+          {typeof currentConnection.scriptVersion === 'number' &&
+            currentConnection.scriptVersion < 4 && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 leading-relaxed"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+                <span>
+                  Kode Apps Script di spreadsheet masih versi lama (v
+                  {currentConnection.scriptVersion}). Buka panduan di bawah,
+                  salin kode terbaru (v4), lalu{' '}
+                  <span className="font-semibold">
+                    Kelola deployment → Edit → Versi baru
+                  </span>{' '}
+                  agar hapus otomatis 2 arah tepat berdasarkan nomor resi.
+                </span>
+              </div>
+            )}
+
+          {!isOwner && (
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Masuk sebagai pemilik untuk menyinkronkan penghapusan baris dari
+              Google Sheets ke riwayat aplikasi secara otomatis.
+            </p>
+          )}
+
+          {syncNotice && (
+            <div
+              role={syncNotice.tone === 'warn' ? 'alert' : 'status'}
+              className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                syncNotice.tone === 'warn'
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : syncNotice.tone === 'info'
+                    ? 'border-teal-200 bg-teal-50 text-teal-900'
+                    : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              {syncNotice.message}
+            </div>
+          )}
         </div>
       )}
 
