@@ -80,7 +80,7 @@ export function formatAuthError(err: unknown): string {
     case 'auth/cancelled-popup-request':
       return 'Permintaan masuk sebelumnya dibatalkan. Silakan tekan Sign in with Google sekali lagi. (cancelled-popup)';
     case 'auth/unauthorized-domain':
-      return `Domain aplikasi ini (${window.location.hostname}) belum diizinkan untuk login Google. (unauthorized-domain)`;
+      return `Domain ${window.location.hostname} belum didaftarkan untuk login Google. Tambahkan domain tersebut di Firebase Console (Authentication → Settings → Authorized domains) dan di Google Cloud Console (Credentials → Authorized JavaScript origins). (unauthorized-domain)`;
     case 'auth/operation-not-supported-in-this-environment':
       return 'Browser atau tampilan preview ini tidak mendukung pop-up login Google. Buka link aplikasi langsung di browser Chrome/Safari. (unsupported-env)';
     case 'auth/network-request-failed':

@@ -19,7 +19,6 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { ScanFeedback } from '../types';
 import { formatDisplayDate } from '../lib/dateAndAudio';
 
-const READER_ELEMENT_ID = 'qr-reader-container';
 const FILE_READER_ELEMENT_ID = 'qr-file-scan-helper';
 
 // Universal list: all 17 barcode & 2D formats supported by html5-qrcode
@@ -52,53 +51,74 @@ interface BarcodeDetectorCtor {
   getSupportedFormats?: () => Promise<string[]>;
 }
 
-async function hasFullNativeBarcodeSupport(): Promise<boolean> {
+interface CameraOption {
+  deviceId: string;
+  label: string;
+}
+
+/**
+ * Selects the real main rear camera on multi-lens Android phones.
+ * Avoids picking auxiliary depth/macro/IR sensors (which output a black screen).
+ */
+function pickPrimaryAndroidRearCamera(devices: CameraOption[]): CameraOption | null {
+  if (devices.length === 0) return null;
+
+  const isRear = (label: string) => /back|rear|environment|belakang/i.test(label);
+  const isAux = (label: string) =>
+    /macro|depth|ir\b|tof|infrared|bokeh|tele|ultra\s*wide|0\.5|0\.6/i.test(label);
+
+  const rearDevices = devices.filter((d) => isRear(d.label));
+  if (rearDevices.length > 0) {
+    // Prefer explicit camera 0 / main lens first (standard Android Camera2 convention)
+    const main = rearDevices.find(
+      (d) => (/camera2?\s*0\b|\bmain\b/i.test(d.label)) && !isAux(d.label)
+    );
+    if (main) return main;
+
+    const nonAux = rearDevices.find((d) => !isAux(d.label));
+    if (nonAux) return nonAux;
+
+    return rearDevices[0];
+  }
+
+  return devices[0];
+}
+
+async function createNativeDetector(): Promise<{
+  detector: BarcodeDetectorLike;
+  supportsCommon1D: boolean;
+} | null> {
   try {
     const win = window as unknown as { BarcodeDetector?: BarcodeDetectorCtor };
-    if (!win.BarcodeDetector?.getSupportedFormats) return false;
-    const supported = await win.BarcodeDetector.getSupportedFormats();
-    const required = ['qr_code', 'code_128', 'ean_13', 'code_39'];
-    return required.every((fmt) => supported.includes(fmt));
+    if (!win.BarcodeDetector) return null;
+
+    let formats: string[] = [];
+    if (win.BarcodeDetector.getSupportedFormats) {
+      formats = await win.BarcodeDetector.getSupportedFormats();
+    }
+    const detector = new win.BarcodeDetector(
+      formats.length > 0 ? { formats } : undefined
+    );
+    const supportsCommon1D =
+      formats.length === 0 ||
+      (formats.includes('code_128') &&
+        formats.includes('ean_13') &&
+        formats.includes('qr_code'));
+    return { detector, supportsCommon1D };
   } catch {
-    return false;
+    return null;
   }
 }
 
-async function decodeImageFileUniversal(file: File): Promise<{ text: string; formatLabel?: string } | null> {
-  // 1. Try native BarcodeDetector first if available (handles angled/dense photos rapidly)
-  try {
-    const win = window as unknown as { BarcodeDetector?: BarcodeDetectorCtor };
-    if (win.BarcodeDetector && typeof createImageBitmap === 'function') {
-      const formats = win.BarcodeDetector.getSupportedFormats
-        ? await win.BarcodeDetector.getSupportedFormats()
-        : undefined;
-      const detector = new win.BarcodeDetector(
-        formats && formats.length > 0 ? { formats } : undefined
-      );
-      const bitmap = await createImageBitmap(file);
-      try {
-        const results = await detector.detect(bitmap);
-        if (results.length > 0 && results[0].rawValue?.trim()) {
-          return {
-            text: results[0].rawValue.trim(),
-            formatLabel: results[0].format?.toUpperCase(),
-          };
-        }
-      } finally {
-        bitmap.close();
-      }
-    }
-  } catch {
-    // Fall through to html5-qrcode ZXing universal decoder
-  }
-
-  // 2. Fallback: html5-qrcode ZXing universal 17-format file decoder
-  const fileScanner = new Html5Qrcode(FILE_READER_ELEMENT_ID, {
+async function decodeFileWithZxing(
+  file: File
+): Promise<{ text: string; formatLabel?: string } | null> {
+  const helper = new Html5Qrcode(FILE_READER_ELEMENT_ID, {
     formatsToSupport: UNIVERSAL_FORMATS,
     verbose: false,
   });
   try {
-    const decoded = await fileScanner.scanFileV2(file, false);
+    const decoded = await helper.scanFileV2(file, false);
     if (decoded.decodedText?.trim()) {
       return {
         text: decoded.decodedText.trim(),
@@ -108,10 +128,55 @@ async function decodeImageFileUniversal(file: File): Promise<{ text: string; for
     return null;
   } finally {
     try {
-      fileScanner.clear();
+      helper.clear();
     } catch {
       // Ignore cleanup errors
     }
+  }
+}
+
+async function decodeImageFileUniversal(
+  file: File
+): Promise<{ text: string; formatLabel?: string } | null> {
+  const native = await createNativeDetector();
+  if (native && typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        const results = await native.detector.detect(bitmap);
+        if (results.length > 0 && results[0].rawValue?.trim()) {
+          return {
+            text: results[0].rawValue.trim(),
+            formatLabel: results[0].format?.toUpperCase(),
+          };
+        }
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall back to ZXing
+    }
+  }
+  return decodeFileWithZxing(file);
+}
+
+function canvasLooksPureBlack(video: HTMLVideoElement, canvas: HTMLCanvasElement): boolean {
+  try {
+    const sampleSize = 16;
+    canvas.width = sampleSize;
+    canvas.height = sampleSize;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(video, 0, 0, sampleSize, sampleSize);
+    const data = ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+    let total = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      total += data[i] + data[i + 1] + data[i + 2];
+    }
+    const avg = total / (sampleSize * sampleSize * 3);
+    return avg < 2.2;
+  } catch {
+    return false;
   }
 }
 
@@ -128,11 +193,6 @@ interface BarcodeScannerProps {
   isActiveView: boolean;
 }
 
-interface CameraDevice {
-  id: string;
-  label: string;
-}
-
 export function BarcodeScanner({
   todayIso,
   todayCount,
@@ -145,10 +205,17 @@ export function BarcodeScanner({
   onDismissFeedback,
   isActiveView,
 }: BarcodeScannerProps) {
-  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const scanLoopTimerRef = useRef<number | null>(null);
+  const blackCheckTimerRef = useRef<number | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const luminanceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isMountedRef = useRef(true);
+  const isScanningFrameRef = useRef(false);
+  const isHandlingCodeRef = useRef(false);
   const lastScanRef = useRef<{ code: string; time: number }>({ code: '', time: 0 });
-  const isHandlingRef = useRef(false);
   const onResiDetectedRef = useRef(onResiDetected);
   onResiDetectedRef.current = onResiDetected;
 
@@ -156,295 +223,463 @@ export function BarcodeScanner({
   const [isStarting, setIsStarting] = useState(false);
   const [isDecodingPhoto, setIsDecodingPhoto] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [cameras, setCameras] = useState<CameraDevice[]>([]);
-  const [activeCameraId, setActiveCameraId] = useState<string | null>(null);
+  const [blackFrameWarning, setBlackFrameWarning] = useState(false);
+  const [cameras, setCameras] = useState<CameraOption[]>([]);
+  const [activeCameraIndex, setActiveCameraIndex] = useState<number>(0);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [zoomRange, setZoomRange] = useState<{ min: number; max: number } | null>(null);
   const [isZoomed, setIsZoomed] = useState(false);
   const [manualInput, setManualInput] = useState('');
+  const [flashOverlay, setFlashOverlay] = useState<{
+    kind: 'saved' | 'duplicate' | 'error';
+    resi: string;
+    detail?: string;
+  } | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
 
-  const stopCamera = useCallback(async () => {
-    const inst = scannerRef.current;
-    if (!inst) {
-      setIsCameraRunning(false);
-      setTorchOn(false);
-      setTorchSupported(false);
-      setZoomRange(null);
-      setIsZoomed(false);
+  // Trigger unmistakable centered SUKSES / DUPLIKAT overlay and auto-resume scanning
+  useEffect(() => {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+
+    if (!lastFeedback || lastFeedback.kind === 'saving') {
+      setFlashOverlay(null);
       return;
     }
-    try {
-      if (inst.isScanning) {
-        await inst.stop();
+
+    setFlashOverlay({
+      kind: lastFeedback.kind,
+      resi: lastFeedback.resi,
+      detail: lastFeedback.detail,
+    });
+
+    const durationMs = lastFeedback.kind === 'saved' ? 1200 : 1800;
+    flashTimerRef.current = window.setTimeout(() => {
+      setFlashOverlay(null);
+      // Ensure live camera stays playing and immediately ready for the next scan
+      const video = videoRef.current;
+      if (streamRef.current && video && video.paused) {
+        void video.play().catch(() => {});
       }
-      inst.clear();
-    } catch {
-      // Ignore cleanup errors if stream already stopped
-    } finally {
-      scannerRef.current = null;
-      setIsCameraRunning(false);
-      setTorchOn(false);
-      setTorchSupported(false);
-      setZoomRange(null);
-      setIsZoomed(false);
+      flashTimerRef.current = null;
+    }, durationMs);
+
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+    };
+  }, [lastFeedback]);
+
+  const stopScanLoops = useCallback(() => {
+    if (scanLoopTimerRef.current !== null) {
+      window.clearTimeout(scanLoopTimerRef.current);
+      scanLoopTimerRef.current = null;
     }
+    if (blackCheckTimerRef.current !== null) {
+      window.clearTimeout(blackCheckTimerRef.current);
+      blackCheckTimerRef.current = null;
+    }
+    isScanningFrameRef.current = false;
   }, []);
 
-  const handleDecoded = useCallback(async (decodedText: string, formatLabel?: string) => {
-    const clean = decodedText.trim();
+  const stopCamera = useCallback(() => {
+    stopScanLoops();
+
+    const stream = streamRef.current;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      }
+      streamRef.current = null;
+    }
+
+    const video = videoRef.current;
+    if (video) {
+      try {
+        video.pause();
+      } catch {
+        // Ignore
+      }
+      video.srcObject = null;
+    }
+
+    setIsCameraRunning(false);
+    setTorchOn(false);
+    setTorchSupported(false);
+    setZoomRange(null);
+    setIsZoomed(false);
+    setBlackFrameWarning(false);
+  }, [stopScanLoops]);
+
+  const handleDecoded = useCallback(async (rawText: string, formatLabel?: string) => {
+    const clean = rawText.trim();
     if (!clean) return;
 
     const now = Date.now();
-    // Prevent rapid re-trigger on the exact same barcode while held in frame
     if (
       lastScanRef.current.code.toUpperCase() === clean.toUpperCase() &&
       now - lastScanRef.current.time < 2600
     ) {
       return;
     }
-    if (isHandlingRef.current) return;
+    if (isHandlingCodeRef.current) return;
 
     lastScanRef.current = { code: clean, time: now };
-    isHandlingRef.current = true;
+    isHandlingCodeRef.current = true;
     try {
       await onResiDetectedRef.current(clean, formatLabel);
     } finally {
-      isHandlingRef.current = false;
+      isHandlingCodeRef.current = false;
     }
   }, []);
 
-  const startCamera = useCallback(
-    async (preferredCameraId?: string) => {
-      setCameraError(null);
+  const startDecodeLoop = useCallback(async () => {
+    stopScanLoops();
 
-      // Verify browser supports live camera API (HTTPS + non-restricted browser)
+    const native = await createNativeDetector();
+    if (!canvasRef.current) {
+      canvasRef.current = document.createElement('canvas');
+    }
+    if (!luminanceCanvasRef.current) {
+      luminanceCanvasRef.current = document.createElement('canvas');
+    }
+
+    // Warn Android user if chosen camera lens outputs pure black after 2s
+    blackCheckTimerRef.current = window.setTimeout(() => {
+      const video = videoRef.current;
+      if (
+        video &&
+        streamRef.current &&
+        luminanceCanvasRef.current &&
+        video.readyState >= 2 &&
+        video.videoWidth > 0 &&
+        canvasLooksPureBlack(video, luminanceCanvasRef.current)
+      ) {
+        setBlackFrameWarning(true);
+      } else {
+        setBlackFrameWarning(false);
+      }
+    }, 2000);
+
+    let lastFallbackAttempt = 0;
+
+    const tick = async () => {
+      if (!isMountedRef.current || !streamRef.current) return;
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || video.videoWidth === 0) {
+        scanLoopTimerRef.current = window.setTimeout(() => {
+          void tick();
+        }, 120);
+        return;
+      }
+
+      if (video.paused) {
+        void video.play().catch(() => {});
+      }
+
+      if (!isScanningFrameRef.current) {
+        isScanningFrameRef.current = true;
+        try {
+          let found = false;
+
+          // 1. Hardware-accelerated Android Chrome native BarcodeDetector (ultra-fast)
+          if (native) {
+            try {
+              const results = await native.detector.detect(video);
+              if (results.length > 0 && results[0].rawValue?.trim()) {
+                found = true;
+                await handleDecoded(
+                  results[0].rawValue,
+                  results[0].format?.toUpperCase()
+                );
+              }
+            } catch {
+              // Ignore single-frame detection errors
+            }
+          }
+
+          // 2. Universal ZXing fallback if native detector is missing or lacks 1D barcode support
+          const now = Date.now();
+          const shouldRunZxingFallback =
+            !found &&
+            (!native || !native.supportsCommon1D) &&
+            now - lastFallbackAttempt > 520;
+
+          if (shouldRunZxingFallback) {
+            lastFallbackAttempt = now;
+            const canvas = canvasRef.current;
+            if (canvas) {
+              const maxW = 960;
+              const scale = Math.min(1, maxW / video.videoWidth);
+              canvas.width = Math.max(1, Math.floor(video.videoWidth * scale));
+              canvas.height = Math.max(1, Math.floor(video.videoHeight * scale));
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                const blob = await new Promise<Blob | null>((resolve) =>
+                  canvas.toBlob(resolve, 'image/jpeg', 0.88)
+                );
+                if (blob && streamRef.current) {
+                  const file = new File([blob], 'frame.jpg', {
+                    type: 'image/jpeg',
+                  });
+                  try {
+                    const decoded = await decodeFileWithZxing(file);
+                    if (decoded?.text) {
+                      await handleDecoded(decoded.text, decoded.formatLabel);
+                    }
+                  } catch {
+                    // Frame had no readable barcode
+                  }
+                }
+              }
+            }
+          }
+        } finally {
+          isScanningFrameRef.current = false;
+        }
+      }
+
+      if (streamRef.current && isMountedRef.current) {
+        scanLoopTimerRef.current = window.setTimeout(() => {
+          void tick();
+        }, native?.supportsCommon1D ? 110 : 180);
+      }
+    };
+
+    void tick();
+  }, [handleDecoded, stopScanLoops]);
+
+  const startCamera = useCallback(
+    async (explicitDeviceId?: string) => {
+      setCameraError(null);
+      setBlackFrameWarning(false);
+
       if (
         typeof navigator === 'undefined' ||
         !navigator.mediaDevices ||
         typeof navigator.mediaDevices.getUserMedia !== 'function'
       ) {
         setCameraError(
-          'Browser atau tampilan preview ini tidak mengizinkan kamera langsung. Buka link aplikasi di Chrome/Safari (HTTPS) — atau tekan tombol "Foto Barcode" di bawah untuk langsung scan lewat aplikasi kamera HP.'
+          'Browser atau tampilan preview ini membatasi akses kamera. Buka link aplikasi langsung di Google Chrome Android (HTTPS), atau tekan tombol "Foto Barcode" di bawah.'
         );
         return;
       }
 
       setIsStarting(true);
-      await stopCamera();
+      stopCamera();
 
-      const useNative = await hasFullNativeBarcodeSupport();
-
-      const createInstance = () =>
-        new Html5Qrcode(READER_ELEMENT_ID, {
-          formatsToSupport: UNIVERSAL_FORMATS,
-          experimentalFeatures: {
-            useBarCodeDetectorIfSupported: useNative,
-          },
-          verbose: false,
-        });
-
-      // Ordered fallback constraints so Android, Samsung, Xiaomi, and iOS Safari all open cleanly
-      const attempts: Array<{ camera: string | MediaTrackConstraints; label: string }> =
-        preferredCameraId
-          ? [{ camera: preferredCameraId, label: 'selected' }]
-          : [
-              {
-                camera: {
-                  facingMode: { ideal: 'environment' },
-                },
-                label: 'ideal-env',
-              },
-              {
-                camera: { facingMode: 'environment' },
-                label: 'exact-env',
-              },
-              {
-                camera: { facingMode: 'user' },
-                label: 'user-fallback',
-              },
-            ];
-
-      let lastErr: unknown = null;
-      let startedInstance: Html5Qrcode | null = null;
-
-      for (const attempt of attempts) {
-        let inst: Html5Qrcode | null = null;
-        try {
-          inst = createInstance();
-          // No hardcoded qrbox or aspectRatio so ALL shapes (QR, 1D wide, tall, rotated) decode anywhere in frame
-          // and OverconstrainedError is avoided across mobile sensors!
-          await inst.start(
-            attempt.camera,
-            {
-              fps: 15,
-              disableFlip: false,
-              videoConstraints: {
-                facingMode:
-                  typeof attempt.camera === 'string'
-                    ? undefined
-                    : (attempt.camera as MediaTrackConstraints).facingMode,
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              },
-            },
-            (text, result) => {
-              void handleDecoded(text, result?.result?.format?.formatName);
-            },
-            () => {
-              // Frame had no readable barcode; continue scanning
-            }
+      try {
+        // Build ordered Android-safe video constraints (never hardcode restrictive aspectRatio!)
+        const constraintAttempts: MediaTrackConstraints[] = [];
+        if (explicitDeviceId) {
+          constraintAttempts.push(
+            { deviceId: { exact: explicitDeviceId } },
+            { deviceId: { exact: explicitDeviceId }, width: { ideal: 1280 } }
           );
-          startedInstance = inst;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (inst) {
-            try {
-              if (inst.isScanning) await inst.stop();
-              inst.clear();
-            } catch {
-              // Ignore
-            }
-          }
-          // If permission was explicitly denied, do not retry other cameras
-          const msg = err instanceof Error ? err.message : String(err);
-          if (/NotAllowedError|Permission denied|PermissionDismissed/i.test(msg)) {
-            break;
-          }
+        } else {
+          constraintAttempts.push(
+            { facingMode: { exact: 'environment' } },
+            { facingMode: { ideal: 'environment' } },
+            { facingMode: 'user' },
+            {}
+          );
         }
-      }
 
-      // Final fallback: enumerate devices and try the last (rear) camera ID explicitly
-      if (!startedInstance && !preferredCameraId) {
-        const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
-        if (!/NotAllowedError|Permission denied/i.test(msg)) {
+        let stream: MediaStream | null = null;
+        let lastErr: unknown = null;
+
+        for (const videoConstraint of constraintAttempts) {
           try {
-            const devices = await Html5Qrcode.getCameras();
-            if (devices && devices.length > 0) {
-              const back =
-                devices.find((d) => /back|rear|environment|belakang/i.test(d.label)) ||
-                devices[devices.length - 1];
-              const inst = createInstance();
-              await inst.start(
-                back.id,
-                { fps: 15, disableFlip: false },
-                (text, result) => {
-                  void handleDecoded(text, result?.result?.format?.formatName);
-                },
-                () => {}
-              );
-              startedInstance = inst;
-              setActiveCameraId(back.id);
-              setCameras(devices.map((d) => ({ id: d.id, label: d.label })));
-            }
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: videoConstraint,
+              audio: false,
+            });
+            break;
           } catch (err) {
             lastErr = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            const name = (err as { name?: string })?.name || '';
+            if (
+              name === 'NotAllowedError' ||
+              /Permission denied|NotAllowedError/i.test(msg)
+            ) {
+              throw err;
+            }
           }
         }
-      }
 
-      if (!startedInstance) {
-        await stopCamera();
-        const message = lastErr instanceof Error ? lastErr.message : String(lastErr);
-        if (/NotAllowedError|Permission|denied/i.test(message)) {
-          setCameraError(
-            'Izin kamera ditolak oleh browser/HP. Aktifkan izin kamera pada pengaturan situs di browser Anda, atau gunakan tombol "Foto Barcode" di bawah.'
-          );
-        } else if (/NotFoundError|no camera|Requested device not found/i.test(message)) {
-          setCameraError(
-            'Kamera langsung tidak terdeteksi. Gunakan tombol "Foto Barcode" atau ketik nomor resi manual di bawah.'
-          );
-        } else if (/NotReadableError|TrackStartError|busy|in use/i.test(message)) {
-          setCameraError(
-            'Kamera sedang dipakai aplikasi lain. Tutup aplikasi kamera lain lalu tekan Mulai Scan kembali.'
-          );
-        } else {
-          setCameraError(
-            'Kamera langsung tidak bisa dibuka di tampilan ini. Buka link aplikasi langsung di Chrome/Safari, atau tekan tombol "Foto Barcode" untuk scan memakai kamera bawaan HP.'
-          );
+        if (!stream) {
+          throw lastErr || new Error('Kamera tidak tersedia.');
         }
-        setIsStarting(false);
-        return;
-      }
 
-      scannerRef.current = startedInstance;
-      setIsCameraRunning(true);
+        // Now that permission is granted, enumerate all Android camera lenses
+        let cameraList: CameraOption[] = [];
+        try {
+          const allDevices = await navigator.mediaDevices.enumerateDevices();
+          cameraList = allDevices
+            .filter((d) => d.kind === 'videoinput')
+            .map((d, idx) => ({
+              deviceId: d.deviceId,
+              label: d.label || `Kamera ${idx + 1}`,
+            }));
+          setCameras(cameraList);
+        } catch {
+          // Optional
+        }
 
-      // Ensure iOS Safari plays video inline instead of fullscreen/black screen
-      const videoEl = document.querySelector<HTMLVideoElement>(`#${READER_ELEMENT_ID} video`);
-      if (videoEl) {
-        videoEl.setAttribute('playsinline', 'true');
-        videoEl.setAttribute('webkit-playsinline', 'true');
-        videoEl.setAttribute('muted', 'true');
-        videoEl.muted = true;
-      }
+        // On multi-lens Android phones, ensure we are NOT stuck on a black aux/depth/macro lens!
+        const activeTrack = stream.getVideoTracks()[0];
+        const activeSettings = activeTrack?.getSettings?.() || {};
+        const activeDeviceId = activeSettings.deviceId;
 
-      // Discover available cameras for switching
-      try {
-        const devices = await Html5Qrcode.getCameras();
-        if (devices && devices.length > 0) {
-          setCameras(devices.map((d) => ({ id: d.id, label: d.label })));
-          if (preferredCameraId) {
-            setActiveCameraId(preferredCameraId);
+        if (!explicitDeviceId && cameraList.length > 1) {
+          const preferred = pickPrimaryAndroidRearCamera(cameraList);
+          if (preferred && preferred.deviceId && preferred.deviceId !== activeDeviceId) {
+            try {
+              const preferredStream = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: preferred.deviceId } },
+                audio: false,
+              });
+              // Replace initial stream with main Android rear lens
+              stream.getTracks().forEach((t) => t.stop());
+              stream = preferredStream;
+            } catch {
+              // Keep initial working stream
+            }
+          }
+        }
+
+        // Update activeCameraIndex state accurately
+        const finalTrack = stream.getVideoTracks()[0];
+        const finalDeviceId = finalTrack?.getSettings?.().deviceId;
+        if (cameraList.length > 0 && finalDeviceId) {
+          const idx = cameraList.findIndex((c) => c.deviceId === finalDeviceId);
+          setActiveCameraIndex(idx >= 0 ? idx : 0);
+        }
+
+        streamRef.current = stream;
+
+        const video = videoRef.current;
+        if (!video) {
+          throw new Error('Elemen kamera belum siap. Tekan Mulai Scan sekali lagi.');
+        }
+
+        video.srcObject = stream;
+        video.muted = true;
+        video.setAttribute('playsinline', 'true');
+        video.setAttribute('webkit-playsinline', 'true');
+        video.setAttribute('autoplay', 'true');
+
+        // Explicitly wait for video play & non-zero dimensions
+        await video.play().catch(() => {
+          // Some Android browsers require a short delay before play resolves
+        });
+
+        await new Promise<void>((resolve) => {
+          if (video.readyState >= 2 && video.videoWidth > 0) {
+            resolve();
+            return;
+          }
+          const done = () => {
+            window.clearTimeout(timer);
+            video.removeEventListener('loadedmetadata', done);
+            video.removeEventListener('canplay', done);
+            resolve();
+          };
+          const timer = window.setTimeout(done, 1800);
+          video.addEventListener('loadedmetadata', done, { once: true });
+          video.addEventListener('canplay', done, { once: true });
+        });
+
+        if (video.paused) {
+          try {
+            await video.play();
+          } catch {
+            // Keep going; user can retry
+          }
+        }
+
+        // Safe capability checks (DO NOT force focusMode constraint which blacks out some Android cameras!)
+        try {
+          const track = stream.getVideoTracks()[0];
+          const caps = (track?.getCapabilities?.() || {}) as {
+            torch?: boolean;
+            zoom?: { min: number; max: number };
+          };
+          setTorchSupported(Boolean(caps.torch));
+          if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+            setZoomRange({ min: caps.zoom.min, max: caps.zoom.max });
           } else {
-            const back =
-              devices.find((d) => /back|rear|environment|belakang/i.test(d.label)) ||
-              devices[devices.length - 1];
-            setActiveCameraId(back.id);
+            setZoomRange(null);
           }
-        }
-      } catch {
-        // Optional enumeration
-      }
-
-      // Check torch, continuous autofocus, and zoom capabilities
-      try {
-        const caps = startedInstance.getRunningTrackCapabilities() as {
-          torch?: boolean;
-          focusMode?: string[];
-          zoom?: { min: number; max: number };
-        };
-        setTorchSupported(Boolean(caps?.torch));
-        if (caps?.zoom && caps.zoom.max > caps.zoom.min) {
-          setZoomRange({ min: caps.zoom.min, max: caps.zoom.max });
-        } else {
+        } catch {
+          setTorchSupported(false);
           setZoomRange(null);
         }
-        if (caps?.focusMode?.includes('continuous')) {
-          await startedInstance.applyVideoConstraints({
-            advanced: [{ focusMode: 'continuous' }] as unknown as MediaTrackConstraintSet[],
-          });
-        }
-      } catch {
-        // Capabilities are optional across devices
-      }
 
-      setIsStarting(false);
+        setIsCameraRunning(true);
+        void startDecodeLoop();
+      } catch (err) {
+        stopCamera();
+        const name = (err as { name?: string })?.name || '';
+        const msg = err instanceof Error ? err.message : String(err);
+
+        if (name === 'NotAllowedError' || /Permission|denied/i.test(msg)) {
+          setCameraError(
+            'Izin kamera ditolak. Buka ikon gembok/setelan di Chrome Android → Izin → Kamera → Izinkan, lalu tekan Mulai Scan lagi.'
+          );
+        } else if (name === 'NotReadableError' || /busy|in use|TrackStartError/i.test(msg)) {
+          setCameraError(
+            'Kamera sedang dipakai aplikasi lain atau tab lain. Tutup aplikasi kamera lain lalu tekan Mulai Scan lagi.'
+          );
+        } else if (name === 'NotFoundError' || /no camera/i.test(msg)) {
+          setCameraError(
+            'Kamera tidak ditemukan. Gunakan tombol "Foto Barcode" di bawah untuk scan memakai kamera bawaan HP.'
+          );
+        } else {
+          setCameraError(
+            'Gagal membuka kamera langsung. Pastikan dibuka di Google Chrome Android (bukan browser dalam aplikasi lain) — atau gunakan tombol "Foto Barcode" di bawah.'
+          );
+        }
+      } finally {
+        setIsStarting(false);
+      }
     },
-    [handleDecoded, stopCamera]
+    [startDecodeLoop, stopCamera]
   );
 
-  // Stop camera automatically if user leaves the Scan tab on mobile or unmounts
+  // Cleanly stop camera when leaving Scan tab or unmounting
   useEffect(() => {
     if (!isActiveView && isCameraRunning) {
-      void stopCamera();
+      stopCamera();
     }
   }, [isActiveView, isCameraRunning, stopCamera]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      void stopCamera();
+      isMountedRef.current = false;
+      stopCamera();
     };
   }, [stopCamera]);
 
   const handleToggleTorch = async () => {
-    const inst = scannerRef.current;
-    if (!inst || !isCameraRunning || !torchSupported) return;
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || !torchSupported) return;
     const next = !torchOn;
     try {
-      await inst.applyVideoConstraints({
-        advanced: [{ torch: next }] as unknown as MediaTrackConstraintSet[],
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
       });
       setTorchOn(next);
     } catch {
@@ -453,15 +688,13 @@ export function BarcodeScanner({
   };
 
   const handleToggleZoom = async () => {
-    const inst = scannerRef.current;
-    if (!inst || !isCameraRunning || !zoomRange) return;
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || !zoomRange) return;
     const nextZoomed = !isZoomed;
-    const targetZoom = nextZoomed
-      ? Math.min(2, zoomRange.max)
-      : zoomRange.min;
+    const targetZoom = nextZoomed ? Math.min(2, zoomRange.max) : zoomRange.min;
     try {
-      await inst.applyVideoConstraints({
-        advanced: [{ zoom: targetZoom }] as unknown as MediaTrackConstraintSet[],
+      await track.applyConstraints({
+        advanced: [{ zoom: targetZoom } as MediaTrackConstraintSet],
       });
       setIsZoomed(nextZoomed);
     } catch {
@@ -471,9 +704,9 @@ export function BarcodeScanner({
 
   const handleSwitchCamera = async () => {
     if (cameras.length < 2) return;
-    const currentIndex = cameras.findIndex((c) => c.id === activeCameraId);
-    const nextCamera = cameras[(currentIndex + 1) % cameras.length];
-    await startCamera(nextCamera.id);
+    const nextIdx = (activeCameraIndex + 1) % cameras.length;
+    setActiveCameraIndex(nextIdx);
+    await startCamera(cameras[nextIdx].deviceId);
   };
 
   const handlePhotoFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -489,15 +722,20 @@ export function BarcodeScanner({
         await onResiDetectedRef.current(decoded.text, decoded.formatLabel);
       } else {
         setCameraError(
-          'Barcode atau QR tidak terbaca dari foto. Coba ambil foto lebih dekat, fokus, tegak lurus, dan cukup cahaya.'
+          'Barcode/QR tidak terbaca dari foto. Coba potret lebih dekat, tegak lurus, dan cukup terang.'
         );
       }
     } catch {
       setCameraError(
-        'Barcode atau QR tidak terdeteksi di gambar ini. Pastikan seluruh garis barcode terlihat jelas dan tidak buram.'
+        'Kode tidak terdeteksi di foto ini. Pastikan barcode terlihat utuh, fokus, dan tidak buram.'
       );
     } finally {
       setIsDecodingPhoto(false);
+      // Automatically turn live camera back on so user can keep scanning right away
+      if (isMountedRef.current && isActiveView && !streamRef.current) {
+        const preferredId = cameras[activeCameraIndex]?.deviceId;
+        void startCamera(preferredId);
+      }
     }
   };
 
@@ -520,7 +758,7 @@ export function BarcodeScanner({
 
   return (
     <div className="space-y-4">
-      {/* Hidden mount node for universal image/photo decoding */}
+      {/* Hidden helper node for photo/fallback decoding */}
       <div id={FILE_READER_ELEMENT_ID} className="hidden" aria-hidden="true" />
       <input
         ref={fileInputRef}
@@ -529,7 +767,7 @@ export function BarcodeScanner({
         capture="environment"
         onChange={(e) => void handlePhotoFileChange(e)}
         className="hidden"
-        aria-label="Ambil foto barcode dengan kamera HP"
+        aria-label="Ambil foto barcode dengan kamera HP Android"
       />
 
       {/* Compact inline summary strip */}
@@ -553,11 +791,18 @@ export function BarcodeScanner({
         </div>
       </div>
 
-      {/* Camera viewfinder card */}
+      {/* Direct native <video> viewfinder optimized for Android Chrome */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-        <div className="relative bg-[#0B1117] aspect-[4/3] w-full overflow-hidden">
-          <div id={READER_ELEMENT_ID} className="w-full h-full" />
+        <div className="relative bg-black aspect-[3/4] sm:aspect-[4/3] w-full overflow-hidden">
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="w-full h-full object-cover block"
+          />
 
+          {/* Idle overlay ONLY when camera is not running */}
           {!isCameraRunning && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0B1117]">
               <div className="w-14 h-14 rounded-2xl bg-white/10 text-white flex items-center justify-center mb-3.5">
@@ -569,56 +814,164 @@ export function BarcodeScanner({
               </div>
               <p className="text-sm font-semibold text-white">
                 {isStarting
-                  ? 'Membuka kamera HP...'
+                  ? 'Membuka kamera Android...'
                   : isDecodingPhoto
                     ? 'Membaca kode dari foto...'
-                    : 'Scanner universal siap'}
+                    : 'Scanner universal Android siap'}
               </p>
               <p className="text-xs text-slate-300 mt-1 max-w-xs leading-relaxed">
-                Membaca semua jenis kode: barcode resi & produk (Code 128, EAN, UPC, ITF, Code 39), QR, Data Matrix, PDF417, hingga Aztec.
+                Membaca semua jenis barcode 1D & QR (Code 128, Code 39, EAN, UPC, ITF, QR, Data Matrix, PDF417, Aztec).
               </p>
             </div>
           )}
 
-          {/* Subtle full-frame aiming corners (actual decoding covers entire camera frame!) */}
+          {/* Subtle corner aiming frame that highlights emerald on SUKSES / amber on duplicate */}
           {isCameraRunning && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <div className="w-[82%] h-[70%] relative">
-                <span className="absolute top-0 left-0 w-7 h-7 border-t-[3px] border-l-[3px] border-teal-400 rounded-tl-lg" />
-                <span className="absolute top-0 right-0 w-7 h-7 border-t-[3px] border-r-[3px] border-teal-400 rounded-tr-lg" />
-                <span className="absolute bottom-0 left-0 w-7 h-7 border-b-[3px] border-l-[3px] border-teal-400 rounded-bl-lg" />
-                <span className="absolute bottom-0 right-0 w-7 h-7 border-b-[3px] border-r-[3px] border-teal-400 rounded-br-lg" />
+              <div className="w-[82%] h-[62%] relative">
+                <span
+                  className={`absolute top-0 left-0 w-8 h-8 border-t-[4px] border-l-[4px] rounded-tl-lg transition-colors duration-150 ${
+                    flashOverlay?.kind === 'saved'
+                      ? 'border-emerald-400'
+                      : flashOverlay?.kind === 'duplicate'
+                        ? 'border-amber-400'
+                        : flashOverlay?.kind === 'error'
+                          ? 'border-red-400'
+                          : 'border-teal-400'
+                  }`}
+                />
+                <span
+                  className={`absolute top-0 right-0 w-8 h-8 border-t-[4px] border-r-[4px] rounded-tr-lg transition-colors duration-150 ${
+                    flashOverlay?.kind === 'saved'
+                      ? 'border-emerald-400'
+                      : flashOverlay?.kind === 'duplicate'
+                        ? 'border-amber-400'
+                        : flashOverlay?.kind === 'error'
+                          ? 'border-red-400'
+                          : 'border-teal-400'
+                  }`}
+                />
+                <span
+                  className={`absolute bottom-0 left-0 w-8 h-8 border-b-[4px] border-l-[4px] rounded-bl-lg transition-colors duration-150 ${
+                    flashOverlay?.kind === 'saved'
+                      ? 'border-emerald-400'
+                      : flashOverlay?.kind === 'duplicate'
+                        ? 'border-amber-400'
+                        : flashOverlay?.kind === 'error'
+                          ? 'border-red-400'
+                          : 'border-teal-400'
+                  }`}
+                />
+                <span
+                  className={`absolute bottom-0 right-0 w-8 h-8 border-b-[4px] border-r-[4px] rounded-br-lg transition-colors duration-150 ${
+                    flashOverlay?.kind === 'saved'
+                      ? 'border-emerald-400'
+                      : flashOverlay?.kind === 'duplicate'
+                        ? 'border-amber-400'
+                        : flashOverlay?.kind === 'error'
+                          ? 'border-red-400'
+                          : 'border-teal-400'
+                  }`}
+                />
               </div>
             </div>
           )}
 
-          {/* Instant overlay banner inside viewfinder for duplicate / saved */}
-          {lastFeedback && lastFeedback.kind === 'duplicate' && (
-            <div className="absolute inset-x-3 top-3 bg-amber-500 text-slate-950 rounded-xl px-4 py-3 shadow-lg flex items-center gap-3">
-              <AlertTriangle className="w-6 h-6 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-bold leading-tight">
-                  SUDAH PERNAH DISCAN
-                </p>
-                <p className="text-xs font-mono font-medium truncate mt-0.5">
-                  {lastFeedback.resi}
-                  {lastFeedback.detail ? ` · ${lastFeedback.detail}` : ''}
-                </p>
-              </div>
+          {/* Clean bottom scrim prompt when live camera is ready */}
+          {isCameraRunning && !flashOverlay && !blackFrameWarning && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent pt-8 pb-3 px-4 text-center">
+              <p className="text-xs font-medium text-white tracking-wide">
+                {lastFeedback?.kind === 'saving'
+                  ? 'Menyimpan ke Google Sheets...'
+                  : 'Arahkan barcode atau QR ke kamera'}
+              </p>
             </div>
           )}
 
-          {lastFeedback && lastFeedback.kind === 'saved' && (
-            <div className="absolute inset-x-3 top-3 bg-emerald-600 text-white rounded-xl px-4 py-2.5 shadow-lg flex items-center gap-2.5">
-              <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold leading-tight">
-                  Tersimpan ke Google Sheets
-                </p>
-                <p className="text-xs font-mono truncate mt-0.5">
-                  {lastFeedback.resi}
-                </p>
+          {/* Helpful warning if a multi-lens Android phone picked a black aux lens */}
+          {isCameraRunning && blackFrameWarning && !flashOverlay && (
+            <div className="absolute inset-x-3 bottom-3 bg-slate-900/90 text-white rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+              <p className="text-xs leading-snug">
+                Layar kamera gelap? Coba ganti lensa kamera Android Anda.
+              </p>
+              {cameras.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchCamera()}
+                  className="min-h-[36px] px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  Ganti Lensa
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[36px] px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
+                >
+                  Foto Barcode
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Unmistakable centered SUKSES / DUPLIKAT stamp overlay that auto-clears */}
+          {flashOverlay && flashOverlay.kind === 'saved' && (
+            <div
+              role="status"
+              className="pointer-events-none absolute inset-0 bg-emerald-600/80 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center text-white"
+            >
+              <div className="w-16 h-16 rounded-full bg-white text-emerald-700 flex items-center justify-center shadow-lg mb-3">
+                <CheckCircle2 className="w-10 h-10" strokeWidth={2.5} />
               </div>
+              <p className="text-2xl font-bold tracking-tight">SUKSES!</p>
+              <p className="text-sm font-mono font-semibold mt-1 break-all max-w-xs">
+                {flashOverlay.resi}
+              </p>
+              <p className="text-xs text-emerald-50 mt-2">
+                Tersimpan otomatis · lanjut scan berikutnya...
+              </p>
+            </div>
+          )}
+
+          {flashOverlay && flashOverlay.kind === 'duplicate' && (
+            <div
+              role="alert"
+              className="pointer-events-none absolute inset-0 bg-amber-500/90 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center text-slate-950"
+            >
+              <div className="w-16 h-16 rounded-full bg-slate-950 text-amber-400 flex items-center justify-center shadow-lg mb-3">
+                <AlertTriangle className="w-10 h-10" strokeWidth={2.25} />
+              </div>
+              <p className="text-xl font-bold tracking-tight">
+                SUDAH PERNAH DISCAN!
+              </p>
+              <p className="text-sm font-mono font-semibold mt-1 break-all max-w-xs">
+                {flashOverlay.resi}
+              </p>
+              {flashOverlay.detail && (
+                <p className="text-xs font-medium mt-1.5">
+                  {flashOverlay.detail}
+                </p>
+              )}
+            </div>
+          )}
+
+          {flashOverlay && flashOverlay.kind === 'error' && (
+            <div
+              role="alert"
+              className="pointer-events-none absolute inset-0 bg-red-600/88 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center text-white"
+            >
+              <div className="w-16 h-16 rounded-full bg-white text-red-700 flex items-center justify-center shadow-lg mb-3">
+                <XCircle className="w-10 h-10" strokeWidth={2.25} />
+              </div>
+              <p className="text-xl font-bold tracking-tight">GAGAL SIMPAN</p>
+              <p className="text-sm font-mono font-medium mt-1 break-all max-w-xs">
+                {flashOverlay.resi}
+              </p>
+              {flashOverlay.detail && (
+                <p className="text-xs text-red-50 mt-1.5 max-w-xs">
+                  {flashOverlay.detail}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -630,7 +983,7 @@ export function BarcodeScanner({
               <button
                 type="button"
                 disabled={isStarting}
-                onClick={() => void startCamera(activeCameraId || undefined)}
+                onClick={() => void startCamera()}
                 className="flex-1 min-h-[48px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors active:scale-[0.99] whitespace-nowrap"
               >
                 {isStarting ? (
@@ -648,7 +1001,7 @@ export function BarcodeScanner({
             ) : (
               <button
                 type="button"
-                onClick={() => void stopCamera()}
+                onClick={stopCamera}
                 className="flex-1 min-h-[48px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors active:scale-[0.99] whitespace-nowrap"
               >
                 <CameraOff className="w-4 h-4" />
@@ -660,7 +1013,7 @@ export function BarcodeScanner({
               type="button"
               disabled={isDecodingPhoto}
               onClick={() => fileInputRef.current?.click()}
-              title="Scan memakai kamera bawaan HP atau pilih foto"
+              title="Scan memakai kamera bawaan Android"
               className="min-h-[48px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               {isDecodingPhoto ? (
@@ -730,10 +1083,12 @@ export function BarcodeScanner({
                 <button
                   type="button"
                   onClick={() => void handleSwitchCamera()}
-                  className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  className="flex-1 min-h-[44px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap tabular-nums"
                 >
                   <SwitchCamera className="w-4 h-4" />
-                  <span>Ganti Kamera</span>
+                  <span>
+                    Lensa {activeCameraIndex + 1}/{cameras.length}
+                  </span>
                 </button>
               )}
             </div>
@@ -741,7 +1096,7 @@ export function BarcodeScanner({
 
           {!isCameraRunning && (
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Mendukung semua jenis barcode & QR. Bila kamera live terblokir di browser/preview, tekan <span className="font-semibold text-slate-700">Foto Barcode</span> untuk memotret langsung dengan kamera bawaan HP.
+              Khusus Android Chrome. Jika kamera live gelap atau diblokir preview, tekan <span className="font-semibold text-slate-700">Foto Barcode</span> atau ganti lensa saat kamera aktif.
             </p>
           )}
         </div>
@@ -756,7 +1111,7 @@ export function BarcodeScanner({
         )}
       </div>
 
-      {/* Persistent last-scan notification card below camera */}
+      {/* Persistent last-scan notification card */}
       {lastFeedback && (
         <div
           role={lastFeedback.kind === 'duplicate' || lastFeedback.kind === 'error' ? 'alert' : 'status'}

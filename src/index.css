@@ -99,18 +99,6 @@
   justify-content: center;
 }
 
-/* Scanner video fit inside viewport container */
-#qr-reader-container video {
-  width: 100% !important;
-  height: 100% !important;
-  object-fit: cover !important;
-  border-radius: 0 !important;
-}
-
-#qr-reader-container img {
-  display: none !important;
-}
-
 /* Subtle horizontal scrollbar hiding for date strip */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

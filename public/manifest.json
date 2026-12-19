@@ -1,0 +1,19 @@
+{
+  "name": "Scan Resi Sheets",
+  "short_name": "Scan Resi",
+  "description": "Scan barcode resi lewat kamera HP Android yang otomatis tersimpan ke Google Sheets.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F6F7F9",
+  "theme_color": "#0F766E",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
