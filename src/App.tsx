@@ -78,7 +78,6 @@ export default function App() {
   const [sheetConfig, setSheetConfig] = useState<SpreadsheetConfig | null>(() =>
     readStoredConfig()
   );
-  const [autoConnectEnabled, setAutoConnectEnabled] = useState(true);
   const [records, setRecords] = useState<ScanRecord[]>([]);
   const [hasHeader, setHasHeader] = useState(true);
   const [isEmptySheet, setIsEmptySheet] = useState(false);
@@ -222,7 +221,6 @@ export default function App() {
   };
 
   const handleDisconnectSheet = () => {
-    setAutoConnectEnabled(false);
     setSheetConfig(null);
     setRecords([]);
     setLoadError(null);
@@ -517,7 +515,6 @@ export default function App() {
               hasHeader={true}
               isEmptySheet={false}
               totalRows={0}
-              autoConnect={autoConnectEnabled}
               onSelectConfig={handleSelectConfig}
               onInitHeader={handleRequestInitHeader}
               onAuthExpired={handleAuthExpired}

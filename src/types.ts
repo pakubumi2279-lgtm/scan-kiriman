@@ -16,13 +16,6 @@ export interface SheetTabInfo {
   columnCount: number;
 }
 
-export interface DriveSpreadsheetFile {
-  id: string;
-  name: string;
-  modifiedTime: string;
-  webViewLink?: string;
-}
-
 export interface SpreadsheetMeta {
   spreadsheetId: string;
   title: string;

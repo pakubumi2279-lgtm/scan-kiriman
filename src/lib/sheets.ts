@@ -1,9 +1,4 @@
-import {
-  DriveSpreadsheetFile,
-  ScanRecord,
-  SheetTabInfo,
-  SpreadsheetMeta,
-} from '../types';
+import { ScanRecord, SheetTabInfo, SpreadsheetMeta } from '../types';
 import { normalizeSheetDate } from './dateAndAudio';
 
 export class SheetsAuthError extends Error {
@@ -86,58 +81,6 @@ async function sheetsRequest<T>(
   }
 
   return (await res.json()) as T;
-}
-
-export async function listDriveSpreadsheets(
-  token: string,
-  searchTerm = ''
-): Promise<DriveSpreadsheetFile[]> {
-  const filters = [
-    "mimeType='application/vnd.google-apps.spreadsheet'",
-    'trashed=false',
-  ];
-  const cleanSearch = searchTerm.trim().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-  if (cleanSearch) {
-    filters.push(`name contains '${cleanSearch}'`);
-  }
-
-  const params = new URLSearchParams({
-    q: filters.join(' and '),
-    fields: 'files(id,name,modifiedTime,webViewLink)',
-    orderBy: 'modifiedTime desc',
-    pageSize: '40',
-    includeItemsFromAllDrives: 'true',
-    supportsAllDrives: 'true',
-  });
-
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
-    {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    }
-  );
-
-  if (res.status === 401) {
-    throw new SheetsAuthError();
-  }
-
-  if (!res.ok) {
-    if (res.status === 403) {
-      throw new SheetsApiError(
-        'Izin Google Drive belum aktif pada sesi ini. Silakan keluar lalu masuk kembali dengan akun Google Anda.',
-        403
-      );
-    }
-    throw new SheetsApiError(
-      `Gagal memuat daftar spreadsheet dari Google Drive (kode ${res.status}).`,
-      res.status
-    );
-  }
-
-  const data = (await res.json()) as { files?: DriveSpreadsheetFile[] };
-  return data.files || [];
 }
 
 export async function fetchSpreadsheetMeta(

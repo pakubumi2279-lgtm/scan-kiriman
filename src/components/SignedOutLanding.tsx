@@ -101,10 +101,10 @@ export function SignedOutLanding({
                   </div>
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900">
-                      Otomatis terkait Google Drive & Sheets
+                      Tersimpan otomatis ke Google Sheets
                     </p>
                     <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                      Spreadsheet ditemukan otomatis dari Google Drive tanpa perlu tempel link manual.
+                      Cukup salin dan tempel link spreadsheet Anda sekali saja di HP Android.
                     </p>
                   </div>
                 </li>

@@ -11,10 +11,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-const SCOPES = [
-  'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/drive.readonly',
-];
+const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
@@ -55,7 +52,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
-        'Izin akses Google Sheets / Google Drive tidak diterima dari jendela login. Pastikan semua kotak centang izin dipilih lalu coba lagi.'
+        'Izin akses Google Sheets tidak diterima dari jendela login. Pastikan kotak centang Google Sheets dipilih lalu coba lagi.'
       );
     }
     cachedAccessToken = credential.accessToken;
