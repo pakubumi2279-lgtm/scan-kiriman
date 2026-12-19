@@ -20,6 +20,48 @@
   }
 }
 
+:root {
+  --app-bg-color: #f6f7f9;
+  --app-bg-gradient: none;
+  --app-bg-image: none;
+  --app-bg-blur: 0px;
+  --app-bg-veil: rgba(255, 255, 255, 0);
+}
+
+.app-bg-layer {
+  background-color: var(--app-bg-color);
+  background-image: var(--app-bg-gradient);
+}
+
+.app-bg-photo {
+  background-image: var(--app-bg-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(var(--app-bg-blur));
+  transform: scale(1.06);
+}
+
+.app-bg-veil {
+  background-color: var(--app-bg-veil);
+}
+
+.theme-swatch[data-swatch='default'] { background-color: #f6f7f9; }
+.theme-swatch[data-swatch='mint'] { background-color: #ecfdf5; }
+.theme-swatch[data-swatch='sky'] { background-color: #eff6ff; }
+.theme-swatch[data-swatch='warm'] { background-color: #fffbeb; }
+.theme-swatch[data-swatch='rose'] { background-color: #fff1f2; }
+.theme-swatch[data-swatch='lavender'] { background-color: #f5f3ff; }
+.theme-swatch[data-swatch='teal-deep'] { background-color: #115e59; }
+.theme-swatch[data-swatch='slate-dark'] { background-color: #1e293b; }
+
+.theme-gradient-swatch[data-gradient='mint'] { background-image: linear-gradient(135deg, #d1fae5 0%, #e0f2fe 50%, #f0fdfa 100%); }
+.theme-gradient-swatch[data-gradient='ocean'] { background-image: linear-gradient(135deg, #0f766e 0%, #0369a1 55%, #1e3a8a 100%); }
+.theme-gradient-swatch[data-gradient='sunset'] { background-image: linear-gradient(135deg, #ffedd5 0%, #fecdd3 50%, #ede9fe 100%); }
+.theme-gradient-swatch[data-gradient='forest'] { background-image: linear-gradient(135deg, #064e3b 0%, #0f766e 50%, #134e4a 100%); }
+.theme-gradient-swatch[data-gradient='sand'] { background-image: linear-gradient(135deg, #fef3c7 0%, #f5f5f4 55%, #e2e8f0 100%); }
+.theme-gradient-swatch[data-gradient='night'] { background-image: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #134e4a 100%); }
+
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }

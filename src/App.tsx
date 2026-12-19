@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Camera, ClipboardList, Layers, LogIn, ShieldCheck } from 'lucide-react';
+import { Camera, ClipboardList, Layers, LogIn, Palette, ShieldCheck } from 'lucide-react';
 import {
   ConfirmDialogState,
   CourierRule,
@@ -55,6 +55,13 @@ import { ScanHistory } from './components/ScanHistory';
 import { ConfirmModal } from './components/ConfirmModal';
 import { DeleteRequestModal } from './components/DeleteRequestModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { ThemeModal } from './components/ThemeModal';
+import {
+  applyThemeToDocument,
+  loadThemeSettings,
+  saveThemeSettings,
+  ThemeSettings,
+} from './lib/theme';
 
 const STORAGE_CONNECTION_KEY = 'scan_resi_apps_script_v1';
 const STORAGE_SOUND_KEY = 'scan_resi_sound_enabled_v1';
@@ -176,6 +183,11 @@ export default function App() {
   const [isLoadingScans, setIsLoadingScans] = useState(true);
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [theme, setTheme] = useState<ThemeSettings>(() => loadThemeSettings());
+  const [isThemeModalOpen, setIsThemeModalOpen] = useState(false);
+  const [themeStorageWarning, setThemeStorageWarning] = useState<string | null>(
+    null
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<{
     tone: 'ok' | 'info' | 'warn';
@@ -211,6 +223,21 @@ export default function App() {
   connectionRef.current = connection;
   const isOwnerRef = useRef<boolean>(isOwner);
   isOwnerRef.current = isOwner;
+
+  // Apply saved theme immediately and keep CSS vars & theme-color meta synced
+  useEffect(() => {
+    applyThemeToDocument(theme);
+  }, [theme]);
+
+  const handleThemeChange = useCallback((next: ThemeSettings) => {
+    setTheme(next);
+    const saved = saveThemeSettings(next);
+    setThemeStorageWarning(
+      saved
+        ? null
+        : 'Gambar terlalu besar untuk disimpan permanen di browser HP ini. Tampilan aktif sekarang, atau pilih gambar yang lebih kecil.'
+    );
+  }, []);
 
   // Keep todayIso fresh past midnight
   useEffect(() => {
@@ -850,7 +877,18 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[#F6F7F9] text-slate-900 flex flex-col">
+    <div className="min-h-screen relative text-slate-900 flex flex-col">
+      {/* Live customizable color / gradient / image background layers */}
+      <div
+        aria-hidden="true"
+        className="fixed inset-0 -z-10 overflow-hidden pointer-events-none app-bg-layer"
+      >
+        {theme.mode === 'image' && theme.imageDataUrl && (
+          <div className="absolute inset-0 app-bg-photo" />
+        )}
+        <div className="absolute inset-0 app-bg-veil" />
+      </div>
+
       {/* Compact sticky top bar */}
       <header className="sticky top-0 z-30 h-12 lg:h-14 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 lg:gap-8">
@@ -888,7 +926,16 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsThemeModalOpen(true)}
+              aria-label="Ubah warna dan background"
+              title="Ubah warna & background"
+              className="min-h-[34px] min-w-[34px] px-2 rounded-lg text-slate-700 hover:bg-slate-100 inline-flex items-center justify-center transition-colors shrink-0"
+            >
+              <Palette className="w-4 h-4" />
+            </button>
             <PWAInstallButton />
             {authReady && (
               <button
@@ -1143,6 +1190,14 @@ export default function App() {
         record={requestModalRecord}
         onClose={() => setRequestModalRecord(null)}
         onSubmit={handleSubmitDeleteRequest}
+      />
+
+      <ThemeModal
+        open={isThemeModalOpen}
+        theme={theme}
+        storageWarning={themeStorageWarning}
+        onChange={handleThemeChange}
+        onClose={() => setIsThemeModalOpen(false)}
       />
     </div>
   );
