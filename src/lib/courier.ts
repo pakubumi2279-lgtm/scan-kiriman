@@ -19,18 +19,29 @@ export const SHEET_EKSPEDISI_FORMULA_EN =
 export const SHEET_EKSPEDISI_FORMULA = SHEET_EKSPEDISI_FORMULA_ID;
 
 /**
+ * Primary courier mappings requested directly for this app.
+ * (All-digit resi -> "JNE" is also enforced automatically in detectEkspedisi.)
+ */
+export const CORE_DEFAULT_RULES: CourierRule[] = [
+  { prefix: 'ID', name: 'ID EXPRESS' },
+  { prefix: 'SPX', name: 'SPX' },
+  { prefix: 'C1', name: 'LION' },
+  { prefix: 'EM', name: 'PAXEL' },
+  { prefix: 'JT', name: 'J&T' },
+];
+
+/**
  * Built-in Indonesian courier prefix defaults used automatically when a prefix
- * is not explicitly listed in the spreadsheet's "DATABASE" tab.
- * User rules in "DATABASE" always take highest priority.
+ * is not explicitly overridden in the app's Firebase database.
+ * Owner rules in Firebase always take highest priority.
  */
 export const DEFAULT_COURIER_RULES: CourierRule[] = [
+  ...CORE_DEFAULT_RULES,
   { prefix: 'SPXID', name: 'SPX' },
-  { prefix: 'SPX', name: 'SPX' },
   { prefix: 'SHPE', name: 'SPX' },
   { prefix: 'JNT', name: 'J&T' },
   { prefix: 'JX', name: 'J&T' },
   { prefix: 'JP', name: 'J&T' },
-  { prefix: 'JT', name: 'J&T' },
   { prefix: 'JD', name: 'J&T' },
   { prefix: 'JO', name: 'J&T' },
   { prefix: 'SICEPAT', name: 'SICEPAT' },
@@ -43,9 +54,8 @@ export const DEFAULT_COURIER_RULES: CourierRule[] = [
   { prefix: 'IDE', name: 'ID EXPRESS' },
   { prefix: 'IDS', name: 'ID EXPRESS' },
   { prefix: 'IDD', name: 'ID EXPRESS' },
-  { prefix: 'ID', name: 'ID EXPRESS' },
-  { prefix: 'LION', name: 'LION PARCEL' },
-  { prefix: 'LP', name: 'LION PARCEL' },
+  { prefix: 'LION', name: 'LION' },
+  { prefix: 'LP', name: 'LION' },
   { prefix: 'TIKI', name: 'TIKI' },
   { prefix: 'POS', name: 'POS' },
   { prefix: 'KGX', name: 'KGX' },
@@ -120,7 +130,7 @@ export function getAllEkspedisiNames(
   rules: CourierRule[],
   existingNames: string[]
 ): string[] {
-  const set = new Set<string>(['JNE', 'SPX', 'LION']);
+  const set = new Set<string>(['JNE', 'SPX', 'LION', 'ID EXPRESS', 'PAXEL', 'J&T']);
   for (const r of rules) {
     const name = r.name.trim().toUpperCase();
     if (name) set.add(name);

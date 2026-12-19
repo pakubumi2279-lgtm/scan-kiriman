@@ -1,13 +1,17 @@
 export interface ScanRecord {
-  /** 1-based row index inside the Google Sheet tab */
+  /** Firestore document ID for owner-only edit/delete */
+  docId?: string;
+  /** 1-based row index inside the Google Sheet tab (or sequence index) */
   rowNumber: number;
+  /** Actual Google Sheets row number when synced */
+  sheetRowNumber?: number;
   /** Normalized YYYY-MM-DD date string for grouping and filtering */
   dateIso: string;
-  /** Original date text stored in the spreadsheet */
+  /** Original date text stored in dd/mm/yyyy */
   rawDate: string;
   /** Trimmed resi / tracking number */
   resi: string;
-  /** Automatically detected courier name (e.g. SPX, JNE) */
+  /** Automatically detected courier name (e.g. SPX, JNE, LION) */
   ekspedisi?: string;
 }
 

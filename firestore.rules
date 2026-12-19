@@ -1,0 +1,108 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRuleId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 32 && id.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'pakubumi2279@gmail.com';
+    }
+
+    function isValidCourierRule(data) {
+      return data.keys().hasAll(['prefix', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['prefix', 'name', 'createdAt', 'updatedAt'])
+        && data.prefix is string
+        && data.prefix.size() >= 1
+        && data.prefix.size() <= 32
+        && data.prefix.matches('^[A-Z0-9_\\-]+$')
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScanRecord(data) {
+      return data.keys().hasAll(['resi', 'dateIso', 'rawDate', 'ekspedisi', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['resi', 'dateIso', 'rawDate', 'ekspedisi', 'sheetRowNumber', 'createdAt', 'updatedAt'])
+        && data.resi is string
+        && data.resi.size() >= 1
+        && data.resi.size() <= 120
+        && data.dateIso is string
+        && data.dateIso.size() == 10
+        && data.dateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.rawDate is string
+        && data.rawDate.size() == 10
+        && data.rawDate.matches('^[0-9]{2}/[0-9]{2}/[0-9]{4}$')
+        && data.ekspedisi is string
+        && data.ekspedisi.size() <= 60
+        && (!('sheetRowNumber' in data) || (data.sheetRowNumber is int && data.sheetRowNumber >= 0 && data.sheetRowNumber <= 10000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // App-owned courier keyword database (non-PII routing rules)
+    match /courierRules/{ruleId} {
+      allow get: if isValidRuleId(ruleId);
+      allow list: if true;
+      allow create: if isOwner()
+        && isValidRuleId(ruleId)
+        && isValidCourierRule(incoming())
+        && incoming().prefix == ruleId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidCourierRule(incoming())
+        && isValidRuleId(ruleId)
+        && isOwner()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+        && incoming().prefix == existing().prefix
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidRuleId(ruleId) && isOwner();
+    }
+
+    // Shared shipping barcode scan records (no PII; delete & edit strictly owner-only)
+    match /scans/{scanId} {
+      allow get: if isValidId(scanId);
+      allow list: if true;
+      allow create: if isValidId(scanId)
+        && isValidScanRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidScanRecord(incoming())
+        && isValidId(scanId)
+        && isOwner()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ekspedisi', 'sheetRowNumber', 'updatedAt'])
+        && incoming().resi == existing().resi
+        && incoming().dateIso == existing().dateIso
+        && incoming().rawDate == existing().rawDate
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(scanId) && isOwner();
+    }
+  }
+}

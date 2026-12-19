@@ -24,6 +24,7 @@ const UNASSIGNED_FILTER = '__BELUM__';
 interface ScanHistoryProps {
   records: ScanRecord[];
   courierRules: CourierRule[];
+  isOwner: boolean;
   selectedDate: string;
   onSelectDate: (dateIso: string) => void;
   isLoading: boolean;
@@ -36,6 +37,7 @@ interface ScanHistoryProps {
 export function ScanHistory({
   records,
   courierRules,
+  isOwner,
   selectedDate,
   onSelectDate,
   isLoading,
@@ -420,12 +422,14 @@ export function ScanHistory({
                       <span>{formatDisplayDate(record.dateIso)}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {record.rowNumber > 0
-                          ? `Baris ${record.rowNumber}`
-                          : 'Menyimpan...'}
+                        {record.sheetRowNumber
+                          ? `Baris ${record.sheetRowNumber}`
+                          : record.rowNumber > 0
+                            ? `#${record.rowNumber}`
+                            : 'Menyimpan...'}
                       </span>
                       <span aria-hidden="true">·</span>
-                      {editingRowKey === rowKey ? (
+                      {isOwner && editingRowKey === rowKey ? (
                         <select
                           autoFocus
                           value={(record.ekspedisi || '').toUpperCase()}
@@ -445,7 +449,7 @@ export function ScanHistory({
                             </option>
                           ))}
                         </select>
-                      ) : (
+                      ) : isOwner ? (
                         <button
                           type="button"
                           onClick={() => setEditingRowKey(rowKey)}
@@ -456,6 +460,14 @@ export function ScanHistory({
                         >
                           {record.ekspedisi || 'Pilih ekspedisi'}
                         </button>
+                      ) : (
+                        <span
+                          className={`font-semibold ${
+                            record.ekspedisi ? 'text-teal-800' : 'text-slate-400'
+                          }`}
+                        >
+                          {record.ekspedisi || 'Belum ditentukan'}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -474,16 +486,18 @@ export function ScanHistory({
                         <Copy className="w-4 h-4" />
                       )}
                     </button>
-                    <button
-                      type="button"
-                      disabled={record.rowNumber <= 0}
-                      onClick={() => onRequestDelete(record)}
-                      aria-label={`Hapus resi ${record.resi}`}
-                      title="Hapus dari spreadsheet"
-                      className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-red-700 hover:bg-red-50 disabled:opacity-40 flex items-center justify-center transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        disabled={!record.docId && record.rowNumber <= 0}
+                        onClick={() => onRequestDelete(record)}
+                        aria-label={`Hapus resi ${record.resi}`}
+                        title="Hapus data scan"
+                        className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-red-700 hover:bg-red-50 disabled:opacity-40 flex items-center justify-center transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </li>
               );

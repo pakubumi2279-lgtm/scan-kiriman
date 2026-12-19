@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "CourierRule": {
+      "title": "CourierRule",
+      "description": "Aturan kata kunci awal nomor resi untuk otomatis menentukan ekspedisi.",
+      "type": "object",
+      "properties": {
+        "prefix": {
+          "type": "string",
+          "description": "Kata kunci awal resi dalam huruf kapital (contoh: C1, SPX, JX).",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Nama ekspedisi dalam huruf kapital (contoh: LION, SPX, J&T).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat aturan dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat aturan terakhir diubah."
+        }
+      },
+      "required": ["prefix", "name", "createdAt", "updatedAt"]
+    },
+    "ScanRecord": {
+      "title": "ScanRecord",
+      "description": "Catatan hasil scan resi pengiriman (tanpa data pribadi/PII).",
+      "type": "object",
+      "properties": {
+        "resi": {
+          "type": "string",
+          "description": "Nomor resi hasil scan.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Tanggal scan dalam format YYYY-MM-DD untuk filter dan pengurutan.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "rawDate": {
+          "type": "string",
+          "description": "Tanggal scan dalam format dd/mm/yyyy.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{2}/[0-9]{2}/[0-9]{4}$"
+        },
+        "ekspedisi": {
+          "type": "string",
+          "description": "Nama ekspedisi hasil deteksi otomatis atau pilihan pemilik.",
+          "maxLength": 60
+        },
+        "sheetRowNumber": {
+          "type": "integer",
+          "description": "Nomor baris terkait di Google Sheets bila sinkronisasi diaktifkan."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat resi discan."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat catatan terakhir diperbarui."
+        }
+      },
+      "required": ["resi", "dateIso", "rawDate", "ekspedisi", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/courierRules/{ruleId}": {
+      "schema": { "$ref": "CourierRule" },
+      "description": "Database kata kunci ekspedisi milik aplikasi. Dibaca semua perangkat untuk deteksi otomatis cepat, diubah/dihapus hanya oleh pemilik email pakubumi2279@gmail.com."
+    },
+    "/scans/{scanId}": {
+      "schema": { "$ref": "ScanRecord" },
+      "description": "Riwayat hasil scan resi. Dapat ditambahkan saat scan tanpa duplikasi ID; ubah/hapus hanya oleh pemilik email pakubumi2279@gmail.com."
+    }
+  }
+}
