@@ -8,7 +8,7 @@
 @layer base {
   html,
   body {
-    background-color: #f6f7f9;
+    background-color: var(--app-bg-color, #f6f7f9);
     color: #0f172a;
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;

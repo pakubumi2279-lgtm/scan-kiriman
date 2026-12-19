@@ -877,11 +877,11 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen relative text-slate-900 flex flex-col">
+    <div className="min-h-screen relative isolate text-slate-900 flex flex-col">
       {/* Live customizable color / gradient / image background layers */}
       <div
         aria-hidden="true"
-        className="fixed inset-0 -z-10 overflow-hidden pointer-events-none app-bg-layer"
+        className="fixed inset-0 z-0 overflow-hidden pointer-events-none app-bg-layer"
       >
         {theme.mode === 'image' && theme.imageDataUrl && (
           <div className="absolute inset-0 app-bg-photo" />
@@ -975,7 +975,7 @@ export default function App() {
       </header>
 
       {/* Main content */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-20 lg:pb-10">
+      <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-20 lg:pb-10">
         {/* Desktop view */}
         <div className="hidden lg:block">
           {desktopSection === 'sheet' ? (
