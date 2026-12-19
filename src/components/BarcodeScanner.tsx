@@ -251,21 +251,22 @@ export function BarcodeScanner({
     }
 
     // Turn green IMMEDIATELY on 'saving' so camera feels instant like a barcode gun
+    // Do NOT re-pop the full-screen overlay when background save quietly confirms 'saved'
+    if (lastFeedback.kind === 'saved') {
+      return;
+    }
+
     const overlayKind = lastFeedback.kind === 'saving' ? 'saved' : lastFeedback.kind;
     setFlashOverlay({
       kind: overlayKind,
       resi: lastFeedback.resi,
       detail:
         lastFeedback.kind === 'saving'
-          ? 'Menyimpan otomatis ke Google Sheets...'
+          ? lastFeedback.detail || 'Tersimpan · siap scan berikutnya'
           : lastFeedback.detail,
     });
 
-    if (lastFeedback.kind === 'saving') {
-      return;
-    }
-
-    const durationMs = lastFeedback.kind === 'saved' ? 950 : 1800;
+    const durationMs = lastFeedback.kind === 'saving' ? 650 : 1600;
     flashTimerRef.current = window.setTimeout(() => {
       setFlashOverlay(null);
       // Ensure live camera stays playing and immediately ready for the next scan
@@ -329,26 +330,29 @@ export function BarcodeScanner({
     setBlackFrameWarning(false);
   }, [stopScanLoops]);
 
-  const handleDecoded = useCallback(async (rawText: string, formatLabel?: string) => {
+  const handleDecoded = useCallback((rawText: string, formatLabel?: string) => {
     const clean = rawText.trim();
     if (!clean) return;
 
     const now = Date.now();
-    if (
-      lastScanRef.current.code.toUpperCase() === clean.toUpperCase() &&
-      now - lastScanRef.current.time < 2600
-    ) {
+    const isSameCode =
+      lastScanRef.current.code.toUpperCase() === clean.toUpperCase();
+    // 2.4s cooldown for the exact same label; 450ms for the next different parcel
+    if (isSameCode && now - lastScanRef.current.time < 2400) {
+      return;
+    }
+    if (!isSameCode && now - lastScanRef.current.time < 450) {
       return;
     }
     if (isHandlingCodeRef.current) return;
 
     lastScanRef.current = { code: clean, time: now };
     isHandlingCodeRef.current = true;
-    try {
-      await onResiDetectedRef.current(clean, formatLabel);
-    } finally {
+    // Fire immediately without blocking the camera on Google Sheets network latency
+    void onResiDetectedRef.current(clean, formatLabel);
+    window.setTimeout(() => {
       isHandlingCodeRef.current = false;
-    }
+    }, 350);
   }, []);
 
   const startDecodeLoop = useCallback(async () => {
@@ -406,7 +410,7 @@ export function BarcodeScanner({
               const results = await native.detector.detect(video);
               if (results.length > 0 && results[0].rawValue?.trim()) {
                 found = true;
-                await handleDecoded(
+                handleDecoded(
                   results[0].rawValue,
                   results[0].format?.toUpperCase()
                 );
@@ -418,7 +422,7 @@ export function BarcodeScanner({
 
           // 2. Universal ZXing fallback (runs faster without native 1D, and periodically even with native for stubborn shipping barcodes)
           const now = Date.now();
-          const fallbackIntervalMs = !native || !native.supportsCommon1D ? 480 : 900;
+          const fallbackIntervalMs = !native || !native.supportsCommon1D ? 400 : 750;
           const shouldRunZxingFallback =
             !found && now - lastFallbackAttempt > fallbackIntervalMs;
 
@@ -443,7 +447,7 @@ export function BarcodeScanner({
                   try {
                     const decoded = await decodeFileWithZxing(file);
                     if (decoded?.text) {
-                      await handleDecoded(decoded.text, decoded.formatLabel);
+                      handleDecoded(decoded.text, decoded.formatLabel);
                     }
                   } catch {
                     // Frame had no readable barcode
@@ -460,7 +464,7 @@ export function BarcodeScanner({
       if (streamRef.current && isMountedRef.current) {
         scanLoopTimerRef.current = window.setTimeout(() => {
           void tick();
-        }, native?.supportsCommon1D ? 110 : 180);
+        }, native?.supportsCommon1D ? 90 : 150);
       }
     };
 

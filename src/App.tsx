@@ -117,6 +117,9 @@ export default function App() {
 
   // Track in-flight codes so rapid duplicate scans never double-write
   const inFlightCodesRef = useRef<Set<string>>(new Set());
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const tempRowIdRef = useRef<number>(-1);
+  const latestScanIdRef = useRef<number>(0);
   const recordsRef = useRef<ScanRecord[]>(records);
   recordsRef.current = records;
   const courierRulesRef = useRef<CourierRule[]>(effectiveRules);
@@ -318,11 +321,27 @@ export default function App() {
       const scanDateDmy = formatDisplayDate(scanDate);
       const detectedEkspedisi = detectEkspedisi(cleanResi, courierRulesRef.current);
       const ekspedisiTag = detectedEkspedisi ? ` · ${detectedEkspedisi}` : '';
+      const scanId = Date.now() + Math.floor(Math.random() * 1000);
+      const tempRowNumber = tempRowIdRef.current;
+      tempRowIdRef.current -= 1;
+      latestScanIdRef.current = scanId;
+
       inFlightCodesRef.current.add(normalizedKey);
-      // Instant barcode-gun feedback: sharp "TIT!" beep + immediate green flash on camera
+
+      // Optimistic record so rapid rescan of the same label is caught immediately
+      const optimisticRecord: ScanRecord = {
+        rowNumber: tempRowNumber,
+        rawDate: scanDateDmy,
+        dateIso: scanDate,
+        resi: cleanResi,
+        ekspedisi: detectedEkspedisi,
+      };
+      setRecords((prev) => [...prev, optimisticRecord]);
+
+      // Instant barcode-gun feedback: loud "TIT!" + green flash (does NOT wait for network!)
       playToneFeedback('saved', soundEnabled);
       setLastFeedback({
-        id: Date.now(),
+        id: scanId,
         kind: 'saving',
         resi: cleanResi,
         message: 'SUKSES terbaca · menyimpan ke Sheets...',
@@ -330,66 +349,89 @@ export default function App() {
         timestamp: timeLabel,
       });
 
-      try {
-        const result = await addScriptRow(
-          connection.scriptUrl,
-          scanDateDmy,
-          cleanResi,
-          detectedEkspedisi
-        );
-
-        if (result.status === 'duplicate') {
-          // Ensure local list includes the server record
-          setRecords((prev) => {
-            const has = prev.some(
-              (item) =>
-                item.resi.trim().toUpperCase() ===
-                result.existing.resi.toUpperCase()
+      const targetScriptUrl = connection.scriptUrl;
+      // Serialize background writes in FIFO order so Sheets rows stay clean and camera stays free
+      writeQueueRef.current = writeQueueRef.current
+        .then(async () => {
+          try {
+            const result = await addScriptRow(
+              targetScriptUrl,
+              scanDateDmy,
+              cleanResi,
+              detectedEkspedisi
             );
-            return has ? prev : [...prev, result.existing];
-          });
-          const existingEkspedisi = result.existing.ekspedisi
-            ? ` · ${result.existing.ekspedisi}`
-            : '';
-          playToneFeedback('duplicate', soundEnabled);
-          setLastFeedback({
-            id: Date.now(),
-            kind: 'duplicate',
-            resi: result.existing.resi,
-            message: 'Resi sudah pernah discan!',
-            detail: `Tercatat ${formatDisplayDate(result.existing.dateIso)} · Baris ${result.existing.rowNumber}${existingEkspedisi}`,
-            timestamp: timeLabel,
-          });
-          return;
-        }
 
-        const savedEkspedisi = result.record.ekspedisi || detectedEkspedisi;
-        const savedEkspedisiTag = savedEkspedisi ? ` · ${savedEkspedisi}` : '';
-        setRecords((prev) => [...prev, { ...result.record, ekspedisi: savedEkspedisi }]);
-        setLastFeedback({
-          id: Date.now(),
-          kind: 'saved',
-          resi: result.record.resi,
-          message: 'Berhasil disimpan ke Google Sheets',
-          detail: `${formatDisplayDate(result.record.dateIso)} · Baris ${result.record.rowNumber}${savedEkspedisiTag}${formatTag}`,
-          timestamp: timeLabel,
+            if (result.status === 'duplicate') {
+              setRecords((prev) => {
+                const withoutTemp = prev.filter(
+                  (item) => item.rowNumber !== tempRowNumber
+                );
+                const has = withoutTemp.some(
+                  (item) =>
+                    item.resi.trim().toUpperCase() ===
+                    result.existing.resi.toUpperCase()
+                );
+                return has ? withoutTemp : [...withoutTemp, result.existing];
+              });
+              const existingEkspedisi = result.existing.ekspedisi
+                ? ` · ${result.existing.ekspedisi}`
+                : '';
+              playToneFeedback('duplicate', soundEnabled);
+              setLastFeedback({
+                id: Date.now(),
+                kind: 'duplicate',
+                resi: result.existing.resi,
+                message: 'Resi sudah pernah discan!',
+                detail: `Tercatat ${formatDisplayDate(result.existing.dateIso)} · Baris ${result.existing.rowNumber}${existingEkspedisi}`,
+                timestamp: timeLabel,
+              });
+              return;
+            }
+
+            const savedEkspedisi = result.record.ekspedisi || detectedEkspedisi;
+            const savedEkspedisiTag = savedEkspedisi ? ` · ${savedEkspedisi}` : '';
+            setRecords((prev) =>
+              prev.map((item) =>
+                item.rowNumber === tempRowNumber
+                  ? { ...result.record, ekspedisi: savedEkspedisi }
+                  : item
+              )
+            );
+            // Update banner quietly only if no newer scan replaced it
+            if (latestScanIdRef.current === scanId) {
+              setLastFeedback({
+                id: Date.now(),
+                kind: 'saved',
+                resi: result.record.resi,
+                message: 'Berhasil disimpan ke Google Sheets',
+                detail: `${formatDisplayDate(result.record.dateIso)} · Baris ${result.record.rowNumber}${savedEkspedisiTag}${formatTag}`,
+                timestamp: timeLabel,
+              });
+            }
+          } catch (err) {
+            // Roll back optimistic row so user knows this scan must be retried
+            setRecords((prev) =>
+              prev.filter((item) => item.rowNumber !== tempRowNumber)
+            );
+            playToneFeedback('error', soundEnabled);
+            setLastFeedback({
+              id: Date.now(),
+              kind: 'error',
+              resi: cleanResi,
+              message: 'Gagal menyimpan ke spreadsheet',
+              detail:
+                err instanceof Error
+                  ? err.message
+                  : 'Periksa koneksi internet Anda lalu coba scan ulang.',
+              timestamp: timeLabel,
+            });
+          } finally {
+            inFlightCodesRef.current.delete(normalizedKey);
+          }
+        })
+        .catch(() => {
+          inFlightCodesRef.current.delete(normalizedKey);
         });
-      } catch (err) {
-        playToneFeedback('error', soundEnabled);
-        setLastFeedback({
-          id: Date.now(),
-          kind: 'error',
-          resi: cleanResi,
-          message: 'Gagal menyimpan ke spreadsheet',
-          detail:
-            err instanceof Error
-              ? err.message
-              : 'Periksa koneksi internet Anda lalu coba scan ulang.',
-          timestamp: timeLabel,
-        });
-      } finally {
-        inFlightCodesRef.current.delete(normalizedKey);
-      }
     },
     [connection, soundEnabled]
   );

@@ -419,7 +419,11 @@ export function ScanHistory({
                     <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1">
                       <span>{formatDisplayDate(record.dateIso)}</span>
                       <span aria-hidden="true">·</span>
-                      <span>Baris {record.rowNumber}</span>
+                      <span>
+                        {record.rowNumber > 0
+                          ? `Baris ${record.rowNumber}`
+                          : 'Menyimpan...'}
+                      </span>
                       <span aria-hidden="true">·</span>
                       {editingRowKey === rowKey ? (
                         <select
@@ -472,10 +476,11 @@ export function ScanHistory({
                     </button>
                     <button
                       type="button"
+                      disabled={record.rowNumber <= 0}
                       onClick={() => onRequestDelete(record)}
                       aria-label={`Hapus resi ${record.resi}`}
                       title="Hapus dari spreadsheet"
-                      className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-red-700 hover:bg-red-50 flex items-center justify-center transition-colors"
+                      className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-red-700 hover:bg-red-50 disabled:opacity-40 flex items-center justify-center transition-colors"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
