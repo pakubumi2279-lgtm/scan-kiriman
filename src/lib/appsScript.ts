@@ -45,19 +45,29 @@ function getCourierRules_() {
   for (var r = 0; r < values.length; r++) {
     var colA = String(values[r][0] || '').trim();
     var colB = String(values[r][1] || '').trim();
-    if (!colA || !colB) continue;
+    if (!colA) continue;
     var upperA = colA.toUpperCase();
+    var upperB = colB.toUpperCase();
     if (
       r === 0 &&
       (upperA === 'KODE' ||
         upperA === 'PREFIX' ||
         upperA === 'HURUF' ||
         upperA === 'HURUF DEPAN' ||
-        upperA === 'KODE DEPAN')
+        upperA === 'KODE DEPAN' ||
+        upperA === 'EKSPEDISI' ||
+        upperA === 'EKPEDISI' ||
+        upperA === 'EXPEDISI' ||
+        upperA === 'KURIR' ||
+        upperB === 'EKSPEDISI' ||
+        upperB === 'EKPEDISI' ||
+        upperB === 'EXPEDISI' ||
+        upperB === 'KURIR' ||
+        upperB === 'NAMA EKSPEDISI')
     ) {
       continue;
     }
-    rules.push({ prefix: colA, name: colB });
+    rules.push({ prefix: colA, name: colB || colA });
   }
   // Longest prefix matches first (e.g. SPXID before SPX)
   rules.sort(function (a, b) {
@@ -149,7 +159,7 @@ function doPost(e) {
         }
       }
 
-      var ekspedisi = detectEkspedisi_(resi, rules);
+      var ekspedisi = String(body.ekspedisi || '').trim() || detectEkspedisi_(resi, rules);
       var newRow = sheet.getLastRow() + 1;
       sheet.getRange(newRow, 1, 1, 3).setNumberFormat('@').setValues([[tanggal, resi, ekspedisi]]);
       return jsonOut_({
@@ -160,6 +170,16 @@ function doPost(e) {
         resi: resi,
         ekspedisi: ekspedisi
       });
+    }
+
+    if (body.action === 'updateEkspedisi') {
+      var targetRow = Number(body.rowNumber || 0);
+      var newExp = String(body.ekspedisi || '').trim();
+      if (targetRow >= 2 && targetRow <= sheet.getLastRow()) {
+        sheet.getRange(targetRow, 3).setNumberFormat('@').setValue(newExp);
+        return jsonOut_({ ok: true, status: 'updated', rowNumber: targetRow, ekspedisi: newExp });
+      }
+      return jsonOut_({ ok: false, error: 'Nomor baris tidak valid' });
     }
 
     if (body.action === 'delete') {
@@ -267,7 +287,8 @@ export async function listScriptRows(
 export async function addScriptRow(
   scriptUrl: string,
   dateIso: string,
-  resi: string
+  resi: string,
+  ekspedisi = ''
 ): Promise<ScriptAddResult> {
   // Use text/plain so browsers skip CORS preflight OPTIONS (required for Google Apps Script)
   const res = await fetch(scriptUrl, {
@@ -280,6 +301,7 @@ export async function addScriptRow(
       action: 'add',
       tanggal: dateIso,
       resi,
+      ekspedisi,
     }),
   });
 
@@ -321,6 +343,41 @@ export async function addScriptRow(
     return { status: 'duplicate', existing: record };
   }
   return { status: 'saved', record };
+}
+
+export async function updateScriptEkspedisi(
+  scriptUrl: string,
+  rowNumber: number,
+  ekspedisi: string
+): Promise<void> {
+  const res = await fetch(scriptUrl, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8',
+    },
+    body: JSON.stringify({
+      action: 'updateEkspedisi',
+      rowNumber,
+      ekspedisi,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Gagal mengubah ekspedisi (kode ${res.status}).`);
+  }
+
+  let data: { ok?: boolean; error?: string };
+  try {
+    data = (await res.json()) as { ok?: boolean; error?: string };
+  } catch {
+    throw new Error(
+      'Gagal memperbarui ekspedisi. Pastikan kode Apps Script terbaru sudah di-Deploy ulang (Versi baru).'
+    );
+  }
+  if (!data.ok) {
+    throw new Error(data.error || 'Gagal mengubah ekspedisi di spreadsheet.');
+  }
 }
 
 export async function deleteScriptRow(

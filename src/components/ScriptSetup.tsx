@@ -16,12 +16,16 @@ import {
   listScriptRows,
   ScriptConnectionInfo,
 } from '../lib/appsScript';
-import { SHEET_EKSPEDISI_FORMULA } from '../lib/courier';
+import {
+  SHEET_EKSPEDISI_FORMULA_EN,
+  SHEET_EKSPEDISI_FORMULA_ID,
+} from '../lib/courier';
 import { CourierRule, ScanRecord } from '../types';
 
 interface ScriptSetupProps {
   currentConnection: ScriptConnectionInfo | null;
   totalRows: number;
+  rulesCount?: number;
   onConnected: (
     info: ScriptConnectionInfo,
     records: ScanRecord[],
@@ -34,6 +38,7 @@ interface ScriptSetupProps {
 export function ScriptSetup({
   currentConnection,
   totalRows,
+  rulesCount = 0,
   onConnected,
   onDisconnect,
   compact = false,
@@ -44,7 +49,7 @@ export function ScriptSetup({
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(!currentConnection);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [copiedFormula, setCopiedFormula] = useState(false);
+  const [copiedFormulaKind, setCopiedFormulaKind] = useState<'id' | 'en' | null>(null);
 
   const connectUrl = async (rawUrl: string) => {
     const cleanUrl = rawUrl.trim();
@@ -120,11 +125,13 @@ export function ScriptSetup({
     }
   };
 
-  const handleCopyFormula = async () => {
+  const handleCopyFormula = async (kind: 'id' | 'en') => {
     try {
-      await navigator.clipboard.writeText(SHEET_EKSPEDISI_FORMULA);
-      setCopiedFormula(true);
-      window.setTimeout(() => setCopiedFormula(false), 2200);
+      const text =
+        kind === 'id' ? SHEET_EKSPEDISI_FORMULA_ID : SHEET_EKSPEDISI_FORMULA_EN;
+      await navigator.clipboard.writeText(text);
+      setCopiedFormulaKind(kind);
+      window.setTimeout(() => setCopiedFormulaKind(null), 2200);
     } catch {
       // Clipboard fallback unavailable
     }
@@ -159,6 +166,12 @@ export function ScriptSetup({
                 Tab: {currentConnection.sheetTitle}
                 <span aria-hidden="true"> · </span>
                 {totalRows} resi tersimpan
+                {rulesCount > 0 && (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    {rulesCount} aturan DATABASE
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -263,17 +276,16 @@ export function ScriptSetup({
             <div className="mt-3 space-y-3.5 text-xs text-slate-600 leading-relaxed">
               <ol className="list-decimal list-inside space-y-1.5">
                 <li>
-                  Siapkan header sheet utama:{' '}
-                  <span className="font-mono text-slate-800">TANGGAL</span>,{' '}
-                  <span className="font-mono text-slate-800">RESI</span>,{' '}
-                  <span className="font-mono text-slate-800">EKPEDISI</span>.
-                  Buat tab bernama{' '}
-                  <span className="font-mono font-semibold text-slate-800">DATABASE</span>{' '}
-                  (Kolom A = huruf depan resi, contoh{' '}
-                  <span className="font-mono text-slate-800">SPX</span>; Kolom B = nama
-                  ekspedisi, contoh <span className="font-mono text-slate-800">SPX</span>).
-                  Resi angka semua otomatis masuk{' '}
-                  <span className="font-semibold text-slate-800">JNE</span>.
+                  <span className="font-semibold text-slate-800">Tidak wajib pakai rumus!</span>{' '}
+                  Saat scan, aplikasi otomatis mengisi kolom{' '}
+                  <span className="font-mono text-slate-800">EKPEDISI</span> (angka semua
+                  → <span className="font-semibold text-slate-800">JNE</span>,{' '}
+                  <span className="font-mono text-slate-800">SPX</span> →{' '}
+                  <span className="font-semibold text-slate-800">SPX</span>, serta kurir
+                  populer lain seperti J&amp;T, SiCepat, AnterAja, Ninja, ID Express). Jika
+                  ada tab <span className="font-mono font-semibold text-slate-800">DATABASE</span>{' '}
+                  (Kolom A = huruf depan, Kolom B = nama ekspedisi), aturan itu menjadi
+                  prioritas utama.
                 </li>
                 <li>
                   Buka menu <span className="font-semibold text-slate-800">Ekstensi (Extensions)</span> →{' '}
@@ -319,18 +331,36 @@ export function ScriptSetup({
 
                   <button
                     type="button"
-                    onClick={() => void handleCopyFormula()}
+                    onClick={() => void handleCopyFormula('id')}
                     className="min-h-[42px] px-4 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
                   >
-                    {copiedFormula ? (
+                    {copiedFormulaKind === 'id' ? (
                       <>
                         <Check className="w-4 h-4 text-teal-700" />
-                        <span>Rumus Disalin</span>
+                        <span>Rumus ID Disalin</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-4 h-4" />
-                        <span>Salin Rumus Sheet</span>
+                        <span>Salin Rumus (;) ID</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyFormula('en')}
+                    className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    {copiedFormulaKind === 'en' ? (
+                      <>
+                        <Check className="w-4 h-4 text-teal-700" />
+                        <span>Rumus EN Disalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-4 h-4" />
+                        <span>Salin Rumus (,) EN</span>
                       </>
                     )}
                   </button>
@@ -338,10 +368,10 @@ export function ScriptSetup({
 
                 <div className="space-y-1">
                   <p className="text-[11px] font-medium text-slate-500">
-                    Rumus kolom <span className="font-mono text-slate-700">C2</span> (opsional bila input manual di Sheet):
+                    Rumus kolom <span className="font-mono text-slate-700">C2</span> (pakai <span className="font-mono text-slate-700">;</span> untuk Google Sheets Bahasa Indonesia):
                   </p>
                   <pre className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-[11px] font-mono text-slate-700 overflow-x-auto">
-                    {SHEET_EKSPEDISI_FORMULA}
+                    {SHEET_EKSPEDISI_FORMULA_ID}
                   </pre>
                 </div>
 

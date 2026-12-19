@@ -8,8 +8,10 @@ import {
   Search,
   Trash2,
   AlertCircle,
+  Truck,
 } from 'lucide-react';
-import { ScanRecord } from '../types';
+import { CourierRule, ScanRecord } from '../types';
+import { getAllEkspedisiNames } from '../lib/courier';
 import {
   buildCsvDownload,
   formatDisplayDate,
@@ -17,27 +19,35 @@ import {
   getTodayIso,
 } from '../lib/dateAndAudio';
 
+const UNASSIGNED_FILTER = '__BELUM__';
+
 interface ScanHistoryProps {
   records: ScanRecord[];
+  courierRules: CourierRule[];
   selectedDate: string;
   onSelectDate: (dateIso: string) => void;
   isLoading: boolean;
   loadError: string | null;
   onRefresh: () => void;
+  onUpdateEkspedisi: (record: ScanRecord, nextEkspedisi: string) => Promise<void>;
   onRequestDelete: (record: ScanRecord) => void;
 }
 
 export function ScanHistory({
   records,
+  courierRules,
   selectedDate,
   onSelectDate,
   isLoading,
   loadError,
   onRefresh,
+  onUpdateEkspedisi,
   onRequestDelete,
 }: ScanHistoryProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchAllDates, setSearchAllDates] = useState(false);
+  const [selectedEkspedisi, setSelectedEkspedisi] = useState<string>('');
+  const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const todayIso = getTodayIso();
@@ -55,16 +65,53 @@ export function ScanHistory({
       .map(([iso, count]) => ({ iso, count }));
   }, [records, todayIso]);
 
+  const dateScopedRecords = useMemo(
+    () =>
+      searchAllDates
+        ? records
+        : records.filter((r) => !selectedDate || r.dateIso === selectedDate),
+    [records, selectedDate, searchAllDates]
+  );
+
+  const ekspedisiSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    let blankCount = 0;
+    for (const r of dateScopedRecords) {
+      const label = (r.ekspedisi || '').trim().toUpperCase();
+      if (!label) {
+        blankCount += 1;
+        continue;
+      }
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return {
+      list: Array.from(counts.entries()).sort((a, b) => b[1] - a[1]),
+      blankCount,
+    };
+  }, [dateScopedRecords]);
+
+  const allEkspedisiChoices = useMemo(
+    () =>
+      getAllEkspedisiNames(
+        courierRules,
+        records.map((r) => r.ekspedisi || '')
+      ),
+    [courierRules, records]
+  );
+
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return records
+    return dateScopedRecords
       .filter((r) => {
-        if (!searchAllDates && selectedDate && r.dateIso !== selectedDate) {
+        const exp = (r.ekspedisi || '').trim().toUpperCase();
+        if (selectedEkspedisi === UNASSIGNED_FILTER) {
+          if (exp) return false;
+        } else if (selectedEkspedisi && exp !== selectedEkspedisi) {
           return false;
         }
         if (q) {
           const matchesResi = r.resi.toLowerCase().includes(q);
-          const matchesEkspedisi = (r.ekspedisi || '').toLowerCase().includes(q);
+          const matchesEkspedisi = exp.toLowerCase().includes(q);
           if (!matchesResi && !matchesEkspedisi) {
             return false;
           }
@@ -72,25 +119,12 @@ export function ScanHistory({
         return true;
       })
       .sort((a, b) => b.rowNumber - a.rowNumber);
-  }, [records, selectedDate, searchQuery, searchAllDates]);
+  }, [dateScopedRecords, searchQuery, selectedEkspedisi]);
 
   const selectedDateCount = useMemo(
     () => records.filter((r) => r.dateIso === selectedDate).length,
     [records, selectedDate]
   );
-
-  const ekspedisiSummary = useMemo(() => {
-    const base = searchAllDates
-      ? records
-      : records.filter((r) => r.dateIso === selectedDate);
-    const counts = new Map<string, number>();
-    for (const r of base) {
-      const label = (r.ekspedisi || '').trim();
-      if (!label) continue;
-      counts.set(label, (counts.get(label) || 0) + 1);
-    }
-    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-  }, [records, selectedDate, searchAllDates]);
 
   const handleCopy = async (resi: string, key: string) => {
     try {
@@ -105,9 +139,14 @@ export function ScanHistory({
   };
 
   const handleExportCsv = () => {
-    const targetRecords = searchAllDates ? records : filteredRecords;
-    const suffix = searchAllDates ? 'semua' : selectedDate || 'hasil';
-    buildCsvDownload(targetRecords, `scan-resi-${suffix}.csv`);
+    const dateSuffix = searchAllDates ? 'semua' : selectedDate || 'hasil';
+    const expSuffix =
+      selectedEkspedisi === UNASSIGNED_FILTER
+        ? '-tanpa-ekspedisi'
+        : selectedEkspedisi
+          ? `-${selectedEkspedisi.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+          : '';
+    buildCsvDownload(filteredRecords, `scan-resi-${dateSuffix}${expSuffix}.csv`);
   };
 
   return (
@@ -120,22 +159,63 @@ export function ScanHistory({
               Cek hasil scan per tanggal
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {searchAllDates
-                ? `Menampilkan ${filteredRecords.length} dari ${records.length} resi`
+              {searchAllDates || selectedEkspedisi
+                ? `Menampilkan ${filteredRecords.length} dari ${dateScopedRecords.length} resi`
                 : `${formatDisplayDate(selectedDate)} · ${selectedDateCount} resi tersimpan`}
             </p>
-            {ekspedisiSummary.length > 0 && (
-              <p className="text-xs text-teal-800 font-medium mt-0.5 tabular-nums">
-                {ekspedisiSummary.map(([name, count], idx) => (
-                  <span key={name}>
-                    {idx > 0 && (
-                      <span className="text-slate-400 font-normal" aria-hidden="true">
-                        {' · '}
+            {(ekspedisiSummary.list.length > 0 || ekspedisiSummary.blankCount > 0) && (
+              <p className="text-xs mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1">
+                {ekspedisiSummary.list.map(([name, count], idx) => {
+                  const isActive = selectedEkspedisi === name;
+                  return (
+                    <span key={name} className="inline-flex items-center">
+                      {idx > 0 && (
+                        <span className="text-slate-400 mr-1" aria-hidden="true">
+                          ·
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedEkspedisi((prev) =>
+                            prev === name ? '' : name
+                          )
+                        }
+                        className={`transition-colors ${
+                          isActive
+                            ? 'font-bold text-teal-800 underline underline-offset-4'
+                            : 'font-medium text-teal-800 hover:underline underline-offset-4'
+                        }`}
+                      >
+                        {name}: {count}
+                      </button>
+                    </span>
+                  );
+                })}
+                {ekspedisiSummary.blankCount > 0 && (
+                  <span className="inline-flex items-center">
+                    {ekspedisiSummary.list.length > 0 && (
+                      <span className="text-slate-400 mr-1" aria-hidden="true">
+                        ·
                       </span>
                     )}
-                    {name}: {count}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedEkspedisi((prev) =>
+                          prev === UNASSIGNED_FILTER ? '' : UNASSIGNED_FILTER
+                        )
+                      }
+                      className={`transition-colors ${
+                        selectedEkspedisi === UNASSIGNED_FILTER
+                          ? 'font-bold text-amber-800 underline underline-offset-4'
+                          : 'font-medium text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      Lainnya: {ekspedisiSummary.blankCount}
+                    </button>
                   </span>
-                ))}
+                )}
               </p>
             )}
           </div>
@@ -168,8 +248,8 @@ export function ScanHistory({
 
         {/* Date picker + horizontal quick date scroller */}
         <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-            <div className="relative sm:w-52 shrink-0">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <div className="relative sm:col-span-4">
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="date"
@@ -185,13 +265,44 @@ export function ScanHistory({
               />
             </div>
 
-            <div className="relative flex-1 min-w-0">
+            <div className="relative sm:col-span-4">
+              <Truck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={selectedEkspedisi}
+                onChange={(e) => setSelectedEkspedisi(e.target.value)}
+                aria-label="Filter ekspedisi"
+                className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
+              >
+                <option value="">Semua Ekspedisi ({dateScopedRecords.length})</option>
+                {ekspedisiSummary.list.map(([name, count]) => (
+                  <option key={name} value={name}>
+                    {name} ({count})
+                  </option>
+                ))}
+                {allEkspedisiChoices
+                  .filter(
+                    (name) => !ekspedisiSummary.list.some(([k]) => k === name)
+                  )
+                  .map((name) => (
+                    <option key={name} value={name}>
+                      {name} (0)
+                    </option>
+                  ))}
+                {ekspedisiSummary.blankCount > 0 && (
+                  <option value={UNASSIGNED_FILTER}>
+                    Belum ditentukan ({ekspedisiSummary.blankCount})
+                  </option>
+                )}
+              </select>
+            </div>
+
+            <div className="relative sm:col-span-4 min-w-0">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nomor resi atau ekspedisi..."
+                placeholder="Cari nomor resi..."
                 className="w-full h-11 pl-9 pr-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-teal-600"
               />
             </div>
@@ -305,19 +416,44 @@ export function ScanHistory({
                     <p className="text-sm font-mono font-medium text-slate-900 break-all">
                       {record.resi}
                     </p>
-                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                      {formatDisplayDate(record.dateIso)}
-                      <span aria-hidden="true"> · </span>
-                      Baris {record.rowNumber}
-                      {record.ekspedisi && (
-                        <>
-                          <span aria-hidden="true"> · </span>
-                          <span className="font-semibold text-teal-800">
-                            {record.ekspedisi}
-                          </span>
-                        </>
+                    <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1">
+                      <span>{formatDisplayDate(record.dateIso)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Baris {record.rowNumber}</span>
+                      <span aria-hidden="true">·</span>
+                      {editingRowKey === rowKey ? (
+                        <select
+                          autoFocus
+                          value={(record.ekspedisi || '').toUpperCase()}
+                          onBlur={() => setEditingRowKey(null)}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setEditingRowKey(null);
+                            void onUpdateEkspedisi(record, next);
+                          }}
+                          aria-label={`Pilih ekspedisi untuk resi ${record.resi}`}
+                          className="h-7 px-2 rounded-lg border border-teal-500 bg-white text-xs font-semibold text-teal-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        >
+                          <option value="">— Belum diisi —</option>
+                          {allEkspedisiChoices.map((name) => (
+                            <option key={name} value={name}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEditingRowKey(rowKey)}
+                          title="Ketuk untuk ubah ekspedisi"
+                          className={`font-semibold hover:underline underline-offset-2 ${
+                            record.ekspedisi ? 'text-teal-800' : 'text-amber-700'
+                          }`}
+                        >
+                          {record.ekspedisi || 'Pilih ekspedisi'}
+                        </button>
                       )}
-                    </p>
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">

@@ -100,10 +100,10 @@ async function createNativeDetector(): Promise<{
       formats.length > 0 ? { formats } : undefined
     );
     const supportsCommon1D =
-      formats.length === 0 ||
-      (formats.includes('code_128') &&
-        formats.includes('ean_13') &&
-        formats.includes('qr_code'));
+      formats.length > 0 &&
+      formats.includes('code_128') &&
+      formats.includes('ean_13') &&
+      formats.includes('qr_code');
     return { detector, supportsCommon1D };
   } catch {
     return null;
@@ -416,18 +416,17 @@ export function BarcodeScanner({
             }
           }
 
-          // 2. Universal ZXing fallback if native detector is missing or lacks 1D barcode support
+          // 2. Universal ZXing fallback (runs faster without native 1D, and periodically even with native for stubborn shipping barcodes)
           const now = Date.now();
+          const fallbackIntervalMs = !native || !native.supportsCommon1D ? 480 : 900;
           const shouldRunZxingFallback =
-            !found &&
-            (!native || !native.supportsCommon1D) &&
-            now - lastFallbackAttempt > 520;
+            !found && now - lastFallbackAttempt > fallbackIntervalMs;
 
           if (shouldRunZxingFallback) {
             lastFallbackAttempt = now;
             const canvas = canvasRef.current;
             if (canvas) {
-              const maxW = 960;
+              const maxW = 1280;
               const scale = Math.min(1, maxW / video.videoWidth);
               canvas.width = Math.max(1, Math.floor(video.videoWidth * scale));
               canvas.height = Math.max(1, Math.floor(video.videoHeight * scale));
@@ -435,7 +434,7 @@ export function BarcodeScanner({
               if (ctx) {
                 ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
                 const blob = await new Promise<Blob | null>((resolve) =>
-                  canvas.toBlob(resolve, 'image/jpeg', 0.88)
+                  canvas.toBlob(resolve, 'image/jpeg', 0.92)
                 );
                 if (blob && streamRef.current) {
                   const file = new File([blob], 'frame.jpg', {
@@ -493,12 +492,26 @@ export function BarcodeScanner({
         const constraintAttempts: MediaTrackConstraints[] = [];
         if (explicitDeviceId) {
           constraintAttempts.push(
-            { deviceId: { exact: explicitDeviceId } },
-            { deviceId: { exact: explicitDeviceId }, width: { ideal: 1280 } }
+            {
+              deviceId: { exact: explicitDeviceId },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+            { deviceId: { exact: explicitDeviceId }, width: { ideal: 1280 } },
+            { deviceId: { exact: explicitDeviceId } }
           );
         } else {
           constraintAttempts.push(
+            {
+              facingMode: { exact: 'environment' },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
             { facingMode: { exact: 'environment' } },
+            {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 1280 },
+            },
             { facingMode: { ideal: 'environment' } },
             { facingMode: 'user' },
             {}
@@ -557,14 +570,27 @@ export function BarcodeScanner({
           if (preferred && preferred.deviceId && preferred.deviceId !== activeDeviceId) {
             try {
               const preferredStream = await navigator.mediaDevices.getUserMedia({
-                video: { deviceId: { exact: preferred.deviceId } },
+                video: {
+                  deviceId: { exact: preferred.deviceId },
+                  width: { ideal: 1920 },
+                  height: { ideal: 1080 },
+                },
                 audio: false,
               });
               // Replace initial stream with main Android rear lens
               stream.getTracks().forEach((t) => t.stop());
               stream = preferredStream;
             } catch {
-              // Keep initial working stream
+              try {
+                const fallbackStream = await navigator.mediaDevices.getUserMedia({
+                  video: { deviceId: { exact: preferred.deviceId } },
+                  audio: false,
+                });
+                stream.getTracks().forEach((t) => t.stop());
+                stream = fallbackStream;
+              } catch {
+                // Keep initial working stream
+              }
             }
           }
         }

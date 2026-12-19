@@ -12,6 +12,7 @@ import {
   deleteScriptRow,
   listScriptRows,
   ScriptConnectionInfo,
+  updateScriptEkspedisi,
 } from './lib/appsScript';
 import { detectEkspedisi } from './lib/courier';
 import {
@@ -100,7 +101,13 @@ export default function App() {
     setLoadError(null);
     try {
       const result = await listScriptRows(info.scriptUrl);
-      setRecords(result.records);
+      const enriched = result.records.map((r) => ({
+        ...r,
+        ekspedisi:
+          (r.ekspedisi || '').trim() ||
+          detectEkspedisi(r.resi, result.courierRules),
+      }));
+      setRecords(enriched);
       setCourierRules(result.courierRules);
       if (
         result.spreadsheetTitle !== info.spreadsheetTitle ||
@@ -142,8 +149,13 @@ export default function App() {
     initialRecords: ScanRecord[],
     initialRules: CourierRule[]
   ) => {
+    const enriched = initialRecords.map((r) => ({
+      ...r,
+      ekspedisi:
+        (r.ekspedisi || '').trim() || detectEkspedisi(r.resi, initialRules),
+    }));
     setConnection(info);
-    setRecords(initialRecords);
+    setRecords(enriched);
     setCourierRules(initialRules);
     setLoadError(null);
     setLastFeedback(null);
@@ -240,7 +252,8 @@ export default function App() {
         const result = await addScriptRow(
           connection.scriptUrl,
           scanDateDmy,
-          cleanResi
+          cleanResi,
+          detectedEkspedisi
         );
 
         if (result.status === 'duplicate') {
@@ -297,6 +310,44 @@ export default function App() {
       }
     },
     [connection, soundEnabled, courierRules]
+  );
+
+  const handleUpdateEkspedisi = useCallback(
+    async (record: ScanRecord, nextEkspedisi: string) => {
+      if (!connection) return;
+      const cleanNext = nextEkspedisi.trim().toUpperCase();
+      const prevEkspedisi = record.ekspedisi || '';
+
+      setRecords((prev) =>
+        prev.map((item) =>
+          item.rowNumber === record.rowNumber && item.resi === record.resi
+            ? { ...item, ekspedisi: cleanNext }
+            : item
+        )
+      );
+
+      try {
+        await updateScriptEkspedisi(
+          connection.scriptUrl,
+          record.rowNumber,
+          cleanNext
+        );
+      } catch (err) {
+        setRecords((prev) =>
+          prev.map((item) =>
+            item.rowNumber === record.rowNumber && item.resi === record.resi
+              ? { ...item, ekspedisi: prevEkspedisi }
+              : item
+          )
+        );
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengubah ekspedisi di spreadsheet.'
+        );
+      }
+    },
+    [connection]
   );
 
   const handleRequestDelete = (record: ScanRecord) => {
@@ -393,6 +444,7 @@ export default function App() {
                   <ScriptSetup
                     currentConnection={connection}
                     totalRows={records.length}
+                    rulesCount={courierRules.length}
                     onConnected={handleConnected}
                     onDisconnect={handleDisconnect}
                     compact
@@ -417,11 +469,13 @@ export default function App() {
                   <div className="col-span-7">
                     <ScanHistory
                       records={records}
+                      courierRules={courierRules}
                       selectedDate={selectedDate}
                       onSelectDate={setSelectedDate}
                       isLoading={isLoadingRows}
                       loadError={loadError}
                       onRefresh={() => void loadRows(connection)}
+                      onUpdateEkspedisi={handleUpdateEkspedisi}
                       onRequestDelete={handleRequestDelete}
                     />
                   </div>
@@ -449,11 +503,13 @@ export default function App() {
               {mobileTab === 'riwayat' && (
                 <ScanHistory
                   records={records}
+                  courierRules={courierRules}
                   selectedDate={selectedDate}
                   onSelectDate={setSelectedDate}
                   isLoading={isLoadingRows}
                   loadError={loadError}
                   onRefresh={() => void loadRows(connection)}
+                  onUpdateEkspedisi={handleUpdateEkspedisi}
                   onRequestDelete={handleRequestDelete}
                 />
               )}
@@ -462,6 +518,7 @@ export default function App() {
                 <ScriptSetup
                   currentConnection={connection}
                   totalRows={records.length}
+                  rulesCount={courierRules.length}
                   onConnected={handleConnected}
                   onDisconnect={handleDisconnect}
                   compact
