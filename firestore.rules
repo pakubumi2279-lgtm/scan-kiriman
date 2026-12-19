@@ -65,6 +65,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDeleteRequest(data) {
+      return data.keys().hasAll(['scanId', 'resi', 'dateIso', 'rawDate', 'ekspedisi', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['scanId', 'resi', 'dateIso', 'rawDate', 'ekspedisi', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.scanId)
+        && data.resi is string
+        && data.resi.size() >= 1
+        && data.resi.size() <= 120
+        && data.dateIso is string
+        && data.dateIso.size() == 10
+        && data.dateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.rawDate is string
+        && data.rawDate.size() == 10
+        && data.rawDate.matches('^[0-9]{2}/[0-9]{2}/[0-9]{4}$')
+        && data.ekspedisi is string
+        && data.ekspedisi.size() <= 60
+        && data.reason is string
+        && data.reason.size() <= 200
+        && data.status == 'pending'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // App-owned courier keyword database (non-PII routing rules)
     match /courierRules/{ruleId} {
       allow get: if isValidRuleId(ruleId);
@@ -102,6 +124,20 @@ service cloud.firestore {
         && incoming().rawDate == existing().rawDate
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
+      allow delete: if isValidId(scanId) && isOwner();
+    }
+
+    // Employee delete-approval requests (non-PII; only owner can approve/reject/delete)
+    match /deleteRequests/{scanId} {
+      allow get: if isValidId(scanId);
+      allow list: if true;
+      allow create: if isValidId(scanId)
+        && isValidDeleteRequest(incoming())
+        && incoming().scanId == scanId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/scans/$(scanId));
+      allow update: if false;
       allow delete: if isValidId(scanId) && isOwner();
     }
   }

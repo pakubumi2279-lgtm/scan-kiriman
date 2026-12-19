@@ -20,6 +20,16 @@ export interface CourierRule {
   name: string;
 }
 
+export interface DeleteRequest {
+  scanId: string;
+  resi: string;
+  dateIso: string;
+  rawDate: string;
+  ekspedisi: string;
+  reason: string;
+  status: 'pending';
+}
+
 export interface SheetTabInfo {
   sheetId: number;
   title: string;

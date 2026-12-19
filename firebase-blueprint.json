@@ -77,6 +77,66 @@
         }
       },
       "required": ["resi", "dateIso", "rawDate", "ekspedisi", "createdAt", "updatedAt"]
+    },
+    "DeleteRequest": {
+      "title": "DeleteRequest",
+      "description": "Permintaan hapus resi yang diajukan karyawan dan menunggu persetujuan email pemilik pakubumi2279@gmail.com.",
+      "type": "object",
+      "properties": {
+        "scanId": {
+          "type": "string",
+          "description": "ID dokumen resi pada koleksi scans.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "resi": {
+          "type": "string",
+          "description": "Nomor resi yang diminta untuk dihapus.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dateIso": {
+          "type": "string",
+          "description": "Tanggal scan dalam format YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "rawDate": {
+          "type": "string",
+          "description": "Tanggal scan dalam format dd/mm/yyyy.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{2}/[0-9]{2}/[0-9]{4}$"
+        },
+        "ekspedisi": {
+          "type": "string",
+          "description": "Nama ekspedisi terkait.",
+          "maxLength": 60
+        },
+        "reason": {
+          "type": "string",
+          "description": "Alasan singkat permintaan hapus dari karyawan.",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "description": "Status permintaan hapus.",
+          "enum": ["pending"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat permintaan dibuat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu server saat permintaan diperbarui."
+        }
+      },
+      "required": ["scanId", "resi", "dateIso", "rawDate", "ekspedisi", "reason", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -87,6 +147,10 @@
     "/scans/{scanId}": {
       "schema": { "$ref": "ScanRecord" },
       "description": "Riwayat hasil scan resi. Dapat ditambahkan saat scan tanpa duplikasi ID; ubah/hapus hanya oleh pemilik email pakubumi2279@gmail.com."
+    },
+    "/deleteRequests/{scanId}": {
+      "schema": { "$ref": "DeleteRequest" },
+      "description": "Antrian permintaan hapus dari karyawan yang hanya bisa disetujui atau ditolak oleh pemilik email pakubumi2279@gmail.com."
     }
   }
 }

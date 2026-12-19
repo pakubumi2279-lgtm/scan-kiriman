@@ -10,7 +10,7 @@ import {
   AlertCircle,
   Truck,
 } from 'lucide-react';
-import { CourierRule, ScanRecord } from '../types';
+import { CourierRule, DeleteRequest, ScanRecord } from '../types';
 import { getAllEkspedisiNames } from '../lib/courier';
 import {
   buildCsvDownload,
@@ -24,6 +24,7 @@ const UNASSIGNED_FILTER = '__BELUM__';
 interface ScanHistoryProps {
   records: ScanRecord[];
   courierRules: CourierRule[];
+  deleteRequests: DeleteRequest[];
   isOwner: boolean;
   selectedDate: string;
   onSelectDate: (dateIso: string) => void;
@@ -32,11 +33,15 @@ interface ScanHistoryProps {
   onRefresh: () => void;
   onUpdateEkspedisi: (record: ScanRecord, nextEkspedisi: string) => Promise<void>;
   onRequestDelete: (record: ScanRecord) => void;
+  onRequestEmployeeDelete: (record: ScanRecord) => void;
+  onApproveDelete: (request: DeleteRequest) => Promise<void>;
+  onRejectDelete: (request: DeleteRequest) => Promise<void>;
 }
 
 export function ScanHistory({
   records,
   courierRules,
+  deleteRequests,
   isOwner,
   selectedDate,
   onSelectDate,
@@ -45,12 +50,21 @@ export function ScanHistory({
   onRefresh,
   onUpdateEkspedisi,
   onRequestDelete,
+  onRequestEmployeeDelete,
+  onApproveDelete,
+  onRejectDelete,
 }: ScanHistoryProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchAllDates, setSearchAllDates] = useState(false);
   const [selectedEkspedisi, setSelectedEkspedisi] = useState<string>('');
   const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+
+  const pendingRequestIds = useMemo(
+    () => new Set(deleteRequests.map((req) => req.scanId)),
+    [deleteRequests]
+  );
 
   const todayIso = getTodayIso();
 
@@ -353,6 +367,65 @@ export function ScanHistory({
         </div>
       </div>
 
+      {/* Owner approval queue for employee delete requests */}
+      {isOwner && deleteRequests.length > 0 && (
+        <div className="mx-4 mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3.5 space-y-2.5">
+          <p className="text-xs font-bold text-amber-950">
+            Menunggu persetujuan hapus ({deleteRequests.length})
+          </p>
+          <ul className="divide-y divide-amber-200/70">
+            {deleteRequests.map((req) => {
+              const isBusy = busyRequestId === req.scanId;
+              return (
+                <li
+                  key={req.scanId}
+                  className="py-2 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-mono font-semibold text-amber-950 break-all">
+                      {req.resi}
+                    </p>
+                    <p className="text-[11px] text-amber-900 mt-0.5 tabular-nums">
+                      {formatDisplayDate(req.dateIso)}
+                      {req.ekspedisi ? ` · ${req.ekspedisi}` : ''}
+                      {req.reason ? ` · Alasan: ${req.reason}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setBusyRequestId(req.scanId);
+                        void onRejectDelete(req).finally(() =>
+                          setBusyRequestId(null)
+                        );
+                      }}
+                      className="min-h-[38px] px-3 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-xs font-semibold transition-colors disabled:opacity-50"
+                    >
+                      Tolak
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setBusyRequestId(req.scanId);
+                        void onApproveDelete(req).finally(() =>
+                          setBusyRequestId(null)
+                        );
+                      }}
+                      className="min-h-[38px] px-3 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Setujui &amp; Hapus
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
       {/* Body */}
       <div className="flex-1 overflow-y-auto">
         {loadError && (
@@ -469,6 +542,14 @@ export function ScanHistory({
                           {record.ekspedisi || 'Belum ditentukan'}
                         </span>
                       )}
+                      {record.docId && pendingRequestIds.has(record.docId) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-amber-700">
+                            Menunggu izin hapus
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -486,7 +567,7 @@ export function ScanHistory({
                         <Copy className="w-4 h-4" />
                       )}
                     </button>
-                    {isOwner && (
+                    {isOwner ? (
                       <button
                         type="button"
                         disabled={!record.docId && record.rowNumber <= 0}
@@ -494,6 +575,23 @@ export function ScanHistory({
                         aria-label={`Hapus resi ${record.resi}`}
                         title="Hapus data scan"
                         className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-red-700 hover:bg-red-50 disabled:opacity-40 flex items-center justify-center transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          !record.docId || pendingRequestIds.has(record.docId)
+                        }
+                        onClick={() => onRequestEmployeeDelete(record)}
+                        aria-label={`Minta izin hapus resi ${record.resi}`}
+                        title={
+                          record.docId && pendingRequestIds.has(record.docId)
+                            ? 'Menunggu persetujuan pemilik'
+                            : 'Minta persetujuan hapus ke pemilik'
+                        }
+                        className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-amber-700 hover:bg-amber-50 disabled:opacity-40 flex items-center justify-center transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

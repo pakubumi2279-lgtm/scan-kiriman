@@ -4,6 +4,7 @@ import { Camera, ClipboardList, Layers, LogIn, ShieldCheck } from 'lucide-react'
 import {
   ConfirmDialogState,
   CourierRule,
+  DeleteRequest,
   MobileTab,
   ScanFeedback,
   ScanRecord,
@@ -15,14 +16,18 @@ import {
   updateScriptEkspedisi,
 } from './lib/appsScript';
 import {
+  approveDeleteRequest,
   auth,
   createScanInFirestore,
   deleteScanInFirestore,
   isVerifiedOwner,
   OWNER_EMAIL,
+  rejectDeleteRequest,
   signInOwnerWithGoogle,
   signOutAccount,
+  submitDeleteRequest,
   subscribeCourierRules,
+  subscribeDeleteRequests,
   subscribeScans,
   updateScanEkspedisiInFirestore,
   updateScanSheetRowInFirestore,
@@ -40,6 +45,7 @@ import { CourierRulesManager } from './components/CourierRulesManager';
 import { BarcodeScanner } from './components/BarcodeScanner';
 import { ScanHistory } from './components/ScanHistory';
 import { ConfirmModal } from './components/ConfirmModal';
+import { DeleteRequestModal } from './components/DeleteRequestModal';
 
 const STORAGE_CONNECTION_KEY = 'scan_resi_apps_script_v1';
 const STORAGE_SOUND_KEY = 'scan_resi_sound_enabled_v1';
@@ -77,6 +83,9 @@ export default function App() {
   );
   const [records, setRecords] = useState<ScanRecord[]>([]);
   const [courierRules, setCourierRules] = useState<CourierRule[]>([]);
+  const [deleteRequests, setDeleteRequests] = useState<DeleteRequest[]>([]);
+  const [requestModalRecord, setRequestModalRecord] =
+    useState<ScanRecord | null>(null);
   const [isLoadingRules, setIsLoadingRules] = useState(true);
   const [isLoadingScans, setIsLoadingScans] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -161,6 +170,15 @@ export default function App() {
         setIsLoadingScans(false);
         setLoadError('Gagal memuat riwayat scan dari database aplikasi.');
       }
+    );
+    return unsub;
+  }, [refreshTick]);
+
+  // Live subscription to employee delete-approval requests
+  useEffect(() => {
+    const unsub = subscribeDeleteRequests(
+      (list) => setDeleteRequests(list),
+      () => {}
     );
     return unsub;
   }, [refreshTick]);
@@ -429,6 +447,58 @@ export default function App() {
     [connection, isOwner]
   );
 
+  const handleSubmitDeleteRequest = useCallback(
+    async (record: ScanRecord, reason: string) => {
+      try {
+        await submitDeleteRequest(record, reason);
+      } catch {
+        setLoadError('Gagal mengirim permintaan hapus. Coba beberapa saat lagi.');
+      }
+    },
+    []
+  );
+
+  const handleApproveDelete = useCallback(
+    async (request: DeleteRequest) => {
+      if (!isOwner) return;
+      try {
+        const targetRecord = recordsRef.current.find(
+          (r) => r.docId === request.scanId
+        );
+        await approveDeleteRequest(request.scanId);
+        if (
+          connection &&
+          targetRecord?.sheetRowNumber &&
+          targetRecord.sheetRowNumber > 0
+        ) {
+          void deleteScriptRow(
+            connection.scriptUrl,
+            targetRecord.sheetRowNumber
+          ).catch(() => {});
+        }
+      } catch {
+        setLoadError(
+          `Gagal menyetujui penghapusan. Pastikan Anda masuk sebagai pemilik (${OWNER_EMAIL}).`
+        );
+      }
+    },
+    [connection, isOwner]
+  );
+
+  const handleRejectDelete = useCallback(
+    async (request: DeleteRequest) => {
+      if (!isOwner) return;
+      try {
+        await rejectDeleteRequest(request.scanId);
+      } catch {
+        setLoadError(
+          `Gagal menolak permintaan hapus. Pastikan Anda masuk sebagai pemilik (${OWNER_EMAIL}).`
+        );
+      }
+    },
+    [isOwner]
+  );
+
   const todayCount = useMemo(
     () => enrichedRecords.filter((r) => r.dateIso === todayIso).length,
     [enrichedRecords, todayIso]
@@ -454,6 +524,11 @@ export default function App() {
               }`}
             >
               Scan &amp; Riwayat
+              {isOwner && deleteRequests.length > 0 && (
+                <span className="ml-1.5 text-amber-700 font-bold tabular-nums">
+                  ({deleteRequests.length})
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -547,6 +622,7 @@ export default function App() {
                 <ScanHistory
                   records={enrichedRecords}
                   courierRules={courierRules}
+                  deleteRequests={deleteRequests}
                   isOwner={isOwner}
                   selectedDate={selectedDate}
                   onSelectDate={setSelectedDate}
@@ -555,6 +631,11 @@ export default function App() {
                   onRefresh={() => setRefreshTick((n) => n + 1)}
                   onUpdateEkspedisi={handleUpdateEkspedisi}
                   onRequestDelete={handleRequestDelete}
+                  onRequestEmployeeDelete={(record) =>
+                    setRequestModalRecord(record)
+                  }
+                  onApproveDelete={handleApproveDelete}
+                  onRejectDelete={handleRejectDelete}
                 />
               </div>
             </div>
@@ -582,6 +663,7 @@ export default function App() {
             <ScanHistory
               records={enrichedRecords}
               courierRules={courierRules}
+              deleteRequests={deleteRequests}
               isOwner={isOwner}
               selectedDate={selectedDate}
               onSelectDate={setSelectedDate}
@@ -590,6 +672,11 @@ export default function App() {
               onRefresh={() => setRefreshTick((n) => n + 1)}
               onUpdateEkspedisi={handleUpdateEkspedisi}
               onRequestDelete={handleRequestDelete}
+              onRequestEmployeeDelete={(record) =>
+                setRequestModalRecord(record)
+              }
+              onApproveDelete={handleApproveDelete}
+              onRejectDelete={handleRejectDelete}
             />
           )}
 
@@ -647,8 +734,11 @@ export default function App() {
               className="w-5 h-5"
               strokeWidth={mobileTab === 'riwayat' ? 2.25 : 1.75}
             />
-            <span className="text-[11px] font-semibold leading-none">
+            <span className="text-[11px] font-semibold leading-none tabular-nums">
               Riwayat
+              {isOwner && deleteRequests.length > 0
+                ? ` (${deleteRequests.length})`
+                : ''}
             </span>
           </button>
 
@@ -673,6 +763,12 @@ export default function App() {
       <ConfirmModal
         dialog={confirmDialog}
         onClose={() => setConfirmDialog(null)}
+      />
+
+      <DeleteRequestModal
+        record={requestModalRecord}
+        onClose={() => setRequestModalRecord(null)}
+        onSubmit={handleSubmitDeleteRequest}
       />
     </div>
   );

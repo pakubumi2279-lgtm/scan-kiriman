@@ -21,9 +21,10 @@ import {
   setDoc,
   Unsubscribe,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { CourierRule, ScanRecord } from '../types';
+import { CourierRule, DeleteRequest, ScanRecord } from '../types';
 
 export const OWNER_EMAIL = 'pakubumi2279@gmail.com';
 
@@ -373,7 +374,99 @@ export async function updateScanSheetRowInFirestore(
 export async function deleteScanInFirestore(docId: string): Promise<void> {
   const path = `scans/${docId}`;
   try {
-    await deleteDoc(doc(db, 'scans', docId));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'scans', docId));
+    batch.delete(doc(db, 'deleteRequests', docId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeDeleteRequests(
+  onUpdate: (requests: DeleteRequest[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const colPath = 'deleteRequests';
+  const q = query(
+    collection(db, colPath),
+    orderBy('createdAt', 'desc'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: DeleteRequest[] = [];
+      snapshot.forEach((snap) => {
+        const data = snap.data() as Partial<DeleteRequest>;
+        const scanId = String(data.scanId || snap.id).trim();
+        const resi = String(data.resi || '').trim();
+        if (!scanId || !resi) return;
+        list.push({
+          scanId,
+          resi,
+          dateIso: String(data.dateIso || '').trim(),
+          rawDate: String(data.rawDate || '').trim(),
+          ekspedisi: String(data.ekspedisi || '').trim().toUpperCase(),
+          reason: String(data.reason || '').trim(),
+          status: 'pending',
+        });
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function submitDeleteRequest(
+  record: ScanRecord,
+  rawReason: string
+): Promise<void> {
+  const scanId = record.docId;
+  if (!scanId) {
+    throw new Error('Data resi belum selesai tersimpan. Coba sebentar lagi.');
+  }
+  const path = `deleteRequests/${scanId}`;
+  const cleanReason = rawReason.trim().slice(0, 200);
+  try {
+    await setDoc(doc(db, 'deleteRequests', scanId), {
+      scanId,
+      resi: record.resi.trim().slice(0, 120),
+      dateIso: record.dateIso,
+      rawDate: record.rawDate,
+      ekspedisi: (record.ekspedisi || '').trim().toUpperCase().slice(0, 60),
+      reason: cleanReason,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function approveDeleteRequest(scanId: string): Promise<void> {
+  const path = `scans/${scanId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'scans', scanId));
+    batch.delete(doc(db, 'deleteRequests', scanId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function rejectDeleteRequest(scanId: string): Promise<void> {
+  const path = `deleteRequests/${scanId}`;
+  try {
+    await deleteDoc(doc(db, 'deleteRequests', scanId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
