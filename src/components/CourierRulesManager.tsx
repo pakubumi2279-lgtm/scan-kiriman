@@ -11,6 +11,7 @@ import {
 import { CourierRule } from '../types';
 import { CORE_DEFAULT_RULES } from '../lib/courier';
 import {
+  formatAuthErrorMessage,
   normalizeRulePrefix,
   OWNER_EMAIL,
   removeCourierRule,
@@ -23,6 +24,8 @@ interface CourierRulesManagerProps {
   isOwner: boolean;
   userEmail: string | null;
   authReady: boolean;
+  externalAuthError?: string | null;
+  onClearExternalAuthError?: () => void;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
@@ -33,6 +36,8 @@ export function CourierRulesManager({
   isOwner,
   userEmail,
   authReady,
+  externalAuthError = null,
+  onClearExternalAuthError,
   onSignIn,
   onSignOut,
 }: CourierRulesManagerProps) {
@@ -125,20 +130,16 @@ export function CourierRulesManager({
 
   const handleSignIn = async () => {
     setStatusMsg(null);
+    onClearExternalAuthError?.();
     setIsAuthBusy(true);
     try {
       await onSignIn();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/unauthorized-domain/i.test(msg)) {
+      const text = formatAuthErrorMessage(err);
+      if (text) {
         setStatusMsg({
           kind: 'error',
-          text: `Domain ${window.location.hostname} belum didaftarkan di Firebase Console → Authentication → Settings → Authorized domains.`,
-        });
-      } else if (!/popup-closed-by-user|cancelled-popup-request/i.test(msg)) {
-        setStatusMsg({
-          kind: 'error',
-          text: 'Gagal masuk dengan Google. Coba sekali lagi.',
+          text,
         });
       }
     } finally {
@@ -148,9 +149,30 @@ export function CourierRulesManager({
 
   const handleSignOut = async () => {
     setStatusMsg(null);
+    onClearExternalAuthError?.();
     setIsAuthBusy(true);
     try {
       await onSignOut();
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleSwitchToOwner = async () => {
+    setStatusMsg(null);
+    onClearExternalAuthError?.();
+    setIsAuthBusy(true);
+    try {
+      await onSignOut();
+      await onSignIn();
+    } catch (err) {
+      const text = formatAuthErrorMessage(err);
+      if (text) {
+        setStatusMsg({
+          kind: 'error',
+          text,
+        });
+      }
     } finally {
       setIsAuthBusy(false);
     }
@@ -233,45 +255,58 @@ export function CourierRulesManager({
             <p>
               {userEmail ? (
                 <>
-                  Akun <span className="font-mono text-slate-900">{userEmail}</span> hanya memiliki akses baca. Tambah/ubah kode ekspedisi dan hapus data scan khusus pemilik{' '}
+                  Saat ini masuk sebagai{' '}
+                  <span className="font-mono font-semibold text-slate-900">{userEmail}</span>{' '}
+                  (bukan pemilik). Untuk ubah kode ekspedisi &amp; hapus/setujui data scan, masuk dengan email pemilik{' '}
                   <span className="font-mono font-semibold text-slate-900">{OWNER_EMAIL}</span>.
                 </>
               ) : (
                 <>
-                  Hanya pemilik email{' '}
+                  Karyawan bisa langsung scan &amp; cek riwayat tanpa login. Masuk Google hanya untuk pemilik{' '}
                   <span className="font-mono font-semibold text-slate-900">{OWNER_EMAIL}</span>{' '}
-                  yang dapat menambah/mengubah kode ekspedisi dan menghapus data scan.
+                  agar bisa ubah kode ekspedisi &amp; hapus/setujui data scan.
                 </>
               )}
             </p>
             {userEmail && (
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="text-teal-800 font-semibold hover:underline underline-offset-2"
-              >
-                Ganti akun Google
-              </button>
+              <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                <button
+                  type="button"
+                  disabled={isAuthBusy}
+                  onClick={() => void handleSwitchToOwner()}
+                  className="text-teal-800 font-semibold hover:underline underline-offset-2 disabled:opacity-50"
+                >
+                  Masuk sebagai {OWNER_EMAIL}
+                </button>
+                <button
+                  type="button"
+                  disabled={isAuthBusy}
+                  onClick={() => void handleSignOut()}
+                  className="text-slate-600 font-medium hover:underline underline-offset-2 disabled:opacity-50"
+                >
+                  Keluar
+                </button>
+              </div>
             )}
           </div>
         </div>
       )}
 
-      {statusMsg && (
+      {(statusMsg || externalAuthError) && (
         <div
-          role={statusMsg.kind === 'error' ? 'alert' : 'status'}
-          className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 ${
-            statusMsg.kind === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-800'
+          role={statusMsg?.kind === 'ok' && !externalAuthError ? 'status' : 'alert'}
+          className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-start gap-2 leading-relaxed ${
+            externalAuthError || statusMsg?.kind === 'error'
+              ? 'bg-red-50 border-red-200 text-red-800'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
           }`}
         >
-          {statusMsg.kind === 'ok' ? (
+          {!externalAuthError && statusMsg?.kind === 'ok' ? (
             <Check className="w-4 h-4 shrink-0 mt-0.5" />
           ) : (
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           )}
-          <span>{statusMsg.text}</span>
+          <span>{externalAuthError || statusMsg?.text}</span>
         </div>
       )}
 

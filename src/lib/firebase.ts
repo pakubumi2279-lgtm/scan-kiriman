@@ -1,7 +1,9 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
+  setPersistence,
   signInWithPopup,
   signOut,
   User,
@@ -31,6 +33,7 @@ export const OWNER_EMAIL = 'pakubumi2279@gmail.com';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 export enum OperationType {
   CREATE = 'create',
@@ -106,9 +109,43 @@ export function isVerifiedOwner(user: User | null): boolean {
   );
 }
 
+export function formatAuthErrorMessage(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  const combined = `${code} ${msg}`;
+
+  if (/popup-closed-by-user|cancelled-popup-request/i.test(combined)) {
+    return '';
+  }
+  if (/unauthorized-domain/i.test(combined)) {
+    const host =
+      typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+    return `Domain "${host}" belum didaftarkan di Firebase Console → Authentication → Settings → Authorized domains. Tambahkan "${host}" lalu coba masuk lagi.`;
+  }
+  if (/popup-blocked/i.test(combined)) {
+    return 'Browser memblokir jendela login Google. Izinkan pop-up untuk situs ini (atau buka lewat Google Chrome), lalu tekan Masuk Pemilik lagi.';
+  }
+  if (/network-request-failed/i.test(combined)) {
+    return 'Koneksi internet bermasalah saat menghubungi Google. Periksa jaringan lalu coba lagi.';
+  }
+  if (/operation-not-supported-in-this-environment/i.test(combined)) {
+    return 'Browser ini tidak mendukung login pop-up Google. Buka link aplikasi langsung di Google Chrome.';
+  }
+  if (/operation-not-allowed/i.test(combined)) {
+    return 'Login Google belum diaktifkan di Firebase Console → Authentication → Sign-in method.';
+  }
+  return `Gagal masuk dengan Google${code ? ` (${code})` : ''}. Coba buka di Google Chrome lalu ulangi.`;
+}
+
 export async function signInOwnerWithGoogle(): Promise<User> {
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  provider.setCustomParameters({
+    prompt: 'select_account',
+    login_hint: OWNER_EMAIL,
+  });
   const cred = await signInWithPopup(auth, provider);
   return cred.user;
 }

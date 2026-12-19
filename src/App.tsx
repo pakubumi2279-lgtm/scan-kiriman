@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Camera, ClipboardList, Layers, LogIn, ShieldCheck } from 'lucide-react';
+import { Camera, ClipboardList, Layers, Loader2, LogIn, ShieldCheck } from 'lucide-react';
 import {
   ConfirmDialogState,
   CourierRule,
@@ -24,6 +24,7 @@ import {
   createScanInFirestore,
   deleteScanInFirestore,
   deleteScansBatchInFirestore,
+  formatAuthErrorMessage,
   isVerifiedOwner,
   OWNER_EMAIL,
   rejectDeleteRequest,
@@ -160,6 +161,8 @@ export default function App() {
   const [isLoadingRules, setIsLoadingRules] = useState(true);
   const [isLoadingScans, setIsLoadingScans] = useState(true);
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
+  const [isAuthBusy, setIsAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<{
     tone: 'ok' | 'info' | 'warn';
@@ -272,10 +275,34 @@ export default function App() {
   );
 
   const handleSignIn = useCallback(async () => {
-    await signInOwnerWithGoogle();
+    setAuthError(null);
+    const user = await signInOwnerWithGoogle();
+    if (!isVerifiedOwner(user)) {
+      setDesktopSection('sheet');
+      setMobileTab('sheet');
+    }
   }, []);
 
+  const handleHeaderSignIn = useCallback(async () => {
+    if (isAuthBusy) return;
+    setAuthError(null);
+    setIsAuthBusy(true);
+    try {
+      await handleSignIn();
+    } catch (err) {
+      const msg = formatAuthErrorMessage(err);
+      if (msg) {
+        setAuthError(msg);
+        setDesktopSection('sheet');
+        setMobileTab('sheet');
+      }
+    } finally {
+      setIsAuthBusy(false);
+    }
+  }, [handleSignIn, isAuthBusy]);
+
   const handleSignOut = useCallback(async () => {
+    setAuthError(null);
     await signOutAccount();
   }, []);
 
@@ -845,18 +872,16 @@ export default function App() {
           {authReady && (
             <button
               type="button"
+              disabled={isAuthBusy}
               onClick={() => {
                 if (isOwner) {
                   setDesktopSection('sheet');
                   setMobileTab('sheet');
                 } else {
-                  void handleSignIn().catch(() => {
-                    setDesktopSection('sheet');
-                    setMobileTab('sheet');
-                  });
+                  void handleHeaderSignIn();
                 }
               }}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 ${
                 isOwner
                   ? 'text-teal-800 bg-teal-50'
                   : 'text-slate-700 hover:bg-slate-100'
@@ -866,6 +891,11 @@ export default function App() {
                 <>
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Pemilik</span>
+                </>
+              ) : isAuthBusy ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span className="hidden sm:inline">Memproses...</span>
                 </>
               ) : (
                 <>
@@ -890,6 +920,8 @@ export default function App() {
                 isOwner={isOwner}
                 userEmail={currentUser?.email || null}
                 authReady={authReady}
+                externalAuthError={authError}
+                onClearExternalAuthError={() => setAuthError(null)}
                 onSignIn={handleSignIn}
                 onSignOut={handleSignOut}
               />
@@ -997,6 +1029,8 @@ export default function App() {
                 isOwner={isOwner}
                 userEmail={currentUser?.email || null}
                 authReady={authReady}
+                externalAuthError={authError}
+                onClearExternalAuthError={() => setAuthError(null)}
                 onSignIn={handleSignIn}
                 onSignOut={handleSignOut}
               />
