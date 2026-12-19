@@ -117,16 +117,41 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
-export function playToneFeedback(kind: 'saved' | 'duplicate' | 'error', soundEnabled: boolean): void {
+export function unlockAudio(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    // Play a silent 1-sample buffer to fully unlock Web Audio on Android Chrome
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+  } catch {
+    // Ignore audio unlock errors
+  }
+}
+
+export function playToneFeedback(
+  kind: 'saved' | 'duplicate' | 'error',
+  soundEnabled: boolean
+): void {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-    if (kind === 'saved') navigator.vibrate(70);
-    else if (kind === 'duplicate') navigator.vibrate([130, 70, 130]);
-    else navigator.vibrate([180, 90, 180]);
+    if (kind === 'saved') navigator.vibrate(75);
+    else if (kind === 'duplicate') navigator.vibrate([140, 70, 140]);
+    else navigator.vibrate([200, 90, 200]);
   }
 
   if (!soundEnabled) return;
   const ctx = getAudioContext();
   if (!ctx) return;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume();
+  }
 
   const now = ctx.currentTime;
 
@@ -142,24 +167,25 @@ export function playToneFeedback(kind: 'saved' | 'duplicate' | 'error', soundEna
     osc.type = type;
     osc.frequency.setValueAtTime(freq, now + startOffset);
     gain.gain.setValueAtTime(0.001, now + startOffset);
-    gain.gain.exponentialRampToValueAtTime(volume, now + startOffset + 0.012);
+    gain.gain.exponentialRampToValueAtTime(volume, now + startOffset + 0.006);
+    gain.gain.setValueAtTime(volume, now + startOffset + Math.max(0.01, duration - 0.015));
     gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now + startOffset);
-    osc.stop(now + startOffset + duration + 0.02);
+    osc.stop(now + startOffset + duration + 0.015);
   };
 
   if (kind === 'saved') {
-    // Crisp high confirmation beep
-    scheduleBeep(1046.5, 0, 0.09, 'sine', 0.18);
-    scheduleBeep(1318.5, 0.095, 0.11, 'sine', 0.16);
+    // Classic sharp barcode-gun "TIT!" beep audible in warehouse/shipping environments
+    scheduleBeep(2050, 0, 0.11, 'triangle', 0.34);
+    scheduleBeep(2050, 0, 0.095, 'sine', 0.24);
   } else if (kind === 'duplicate') {
-    // Distinct warning double buzz
-    scheduleBeep(280, 0, 0.14, 'sawtooth', 0.14);
-    scheduleBeep(220, 0.17, 0.18, 'sawtooth', 0.14);
+    // Distinct low warning double buzz ("TUT-TUT!")
+    scheduleBeep(290, 0, 0.15, 'sawtooth', 0.18);
+    scheduleBeep(210, 0.18, 0.2, 'sawtooth', 0.18);
   } else {
-    scheduleBeep(200, 0, 0.22, 'triangle', 0.15);
+    scheduleBeep(200, 0, 0.22, 'triangle', 0.2);
   }
 }
 

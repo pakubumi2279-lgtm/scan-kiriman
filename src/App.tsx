@@ -17,6 +17,7 @@ import {
   getNowTimeLabel,
   getTodayIso,
   playToneFeedback,
+  unlockAudio,
 } from './lib/dateAndAudio';
 import { ScriptSetup } from './components/ScriptSetup';
 import { BarcodeScanner } from './components/BarcodeScanner';
@@ -164,6 +165,10 @@ export default function App() {
   const handleToggleSound = () => {
     setSoundEnabled((prev) => {
       const next = !prev;
+      if (next) {
+        unlockAudio();
+        playToneFeedback('saved', true);
+      }
       try {
         localStorage.setItem(STORAGE_SOUND_KEY, String(next));
       } catch {
@@ -207,12 +212,14 @@ export default function App() {
 
       const scanDate = getTodayIso();
       inFlightCodesRef.current.add(normalizedKey);
+      // Instant barcode-gun feedback: sharp "TIT!" beep + immediate green flash on camera
+      playToneFeedback('saved', soundEnabled);
       setLastFeedback({
         id: Date.now(),
         kind: 'saving',
         resi: cleanResi,
-        message: 'Menyimpan ke Google Sheets...',
-        detail: formatDisplayDate(scanDate),
+        message: 'SUKSES terbaca · menyimpan ke Sheets...',
+        detail: `${formatDisplayDate(scanDate)}${formatTag}`,
         timestamp: timeLabel,
       });
 
@@ -246,7 +253,6 @@ export default function App() {
         }
 
         setRecords((prev) => [...prev, result.record]);
-        playToneFeedback('saved', soundEnabled);
         setLastFeedback({
           id: Date.now(),
           kind: 'saved',

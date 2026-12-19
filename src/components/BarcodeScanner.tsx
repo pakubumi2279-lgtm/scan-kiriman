@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { ScanFeedback } from '../types';
-import { formatDisplayDate } from '../lib/dateAndAudio';
+import { formatDisplayDate, unlockAudio } from '../lib/dateAndAudio';
 
 const FILE_READER_ELEMENT_ID = 'qr-file-scan-helper';
 
@@ -245,18 +245,27 @@ export function BarcodeScanner({
       flashTimerRef.current = null;
     }
 
-    if (!lastFeedback || lastFeedback.kind === 'saving') {
+    if (!lastFeedback) {
       setFlashOverlay(null);
       return;
     }
 
+    // Turn green IMMEDIATELY on 'saving' so camera feels instant like a barcode gun
+    const overlayKind = lastFeedback.kind === 'saving' ? 'saved' : lastFeedback.kind;
     setFlashOverlay({
-      kind: lastFeedback.kind,
+      kind: overlayKind,
       resi: lastFeedback.resi,
-      detail: lastFeedback.detail,
+      detail:
+        lastFeedback.kind === 'saving'
+          ? 'Menyimpan otomatis ke Google Sheets...'
+          : lastFeedback.detail,
     });
 
-    const durationMs = lastFeedback.kind === 'saved' ? 1200 : 1800;
+    if (lastFeedback.kind === 'saving') {
+      return;
+    }
+
+    const durationMs = lastFeedback.kind === 'saved' ? 950 : 1800;
     flashTimerRef.current = window.setTimeout(() => {
       setFlashOverlay(null);
       // Ensure live camera stays playing and immediately ready for the next scan
@@ -461,6 +470,7 @@ export function BarcodeScanner({
 
   const startCamera = useCallback(
     async (explicitDeviceId?: string) => {
+      unlockAudio();
       setCameraError(null);
       setBlackFrameWarning(false);
 
@@ -825,12 +835,15 @@ export function BarcodeScanner({
             </div>
           )}
 
-          {/* Subtle corner aiming frame that highlights emerald on SUKSES / amber on duplicate */}
+          {/* Corner aiming frame + center scan guide line (turns bright green on scan!) */}
           {isCameraRunning && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
               <div className="w-[82%] h-[62%] relative">
+                {!flashOverlay && (
+                  <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] bg-teal-400/90 shadow-[0_0_8px_rgba(45,212,191,0.8)]" />
+                )}
                 <span
-                  className={`absolute top-0 left-0 w-8 h-8 border-t-[4px] border-l-[4px] rounded-tl-lg transition-colors duration-150 ${
+                  className={`absolute top-0 left-0 w-9 h-9 border-t-[4px] border-l-[4px] rounded-tl-lg transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -841,7 +854,7 @@ export function BarcodeScanner({
                   }`}
                 />
                 <span
-                  className={`absolute top-0 right-0 w-8 h-8 border-t-[4px] border-r-[4px] rounded-tr-lg transition-colors duration-150 ${
+                  className={`absolute top-0 right-0 w-9 h-9 border-t-[4px] border-r-[4px] rounded-tr-lg transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -852,7 +865,7 @@ export function BarcodeScanner({
                   }`}
                 />
                 <span
-                  className={`absolute bottom-0 left-0 w-8 h-8 border-b-[4px] border-l-[4px] rounded-bl-lg transition-colors duration-150 ${
+                  className={`absolute bottom-0 left-0 w-9 h-9 border-b-[4px] border-l-[4px] rounded-bl-lg transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -863,7 +876,7 @@ export function BarcodeScanner({
                   }`}
                 />
                 <span
-                  className={`absolute bottom-0 right-0 w-8 h-8 border-b-[4px] border-r-[4px] rounded-br-lg transition-colors duration-150 ${
+                  className={`absolute bottom-0 right-0 w-9 h-9 border-b-[4px] border-r-[4px] rounded-br-lg transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -928,7 +941,7 @@ export function BarcodeScanner({
                 {flashOverlay.resi}
               </p>
               <p className="text-xs text-emerald-50 mt-2">
-                Tersimpan otomatis · lanjut scan berikutnya...
+                {flashOverlay.detail || 'Tersimpan otomatis · lanjut scan berikutnya...'}
               </p>
             </div>
           )}
