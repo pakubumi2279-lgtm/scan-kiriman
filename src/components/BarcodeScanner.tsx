@@ -23,6 +23,7 @@ import { formatDisplayDate, unlockAudio } from '../lib/dateAndAudio';
 
 const FILE_READER_ELEMENT_ID = 'qr-file-scan-helper';
 const STORAGE_SCAN_MODE_KEY = 'scan_resi_scan_mode_v1';
+const STORAGE_CONFIRM_SAVE_KEY = 'scan_resi_confirm_before_save_v1';
 
 type ScanMode = 'barcode' | 'qr';
 
@@ -32,6 +33,14 @@ function readStoredScanMode(): ScanMode {
     return raw === 'qr' ? 'qr' : 'barcode';
   } catch {
     return 'barcode';
+  }
+}
+
+function readStoredConfirmBeforeSave(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_CONFIRM_SAVE_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 
@@ -71,22 +80,19 @@ const QR_NATIVE_FORMATS = new Set<string>([
   'aztec',
 ]);
 
-const CANDIDATE_WINDOW_MS = 950;
+const CANDIDATE_WINDOW_MS = 1000;
 
-type AimHint = 'none' | 'blur' | 'dim' | 'clipped' | 'too_far' | 'locking';
+type AimHint = 'none' | 'locking';
 
-function getRequiredLiveConfirmations(
-  formatLabel: string | undefined,
-  engine: 'native' | 'zxing'
-): number {
+function getRequiredLiveConfirmations(formatLabel?: string): number {
   const fmt = (formatLabel || '').toUpperCase();
-  // CODE_39 lacks a mandatory check digit, so demand 3 matching sharp frames
+  // CODE_39 lacks a mandatory check digit, so demand 3 matching frames
   if (fmt.includes('CODE_39') || fmt.includes('CODE39')) {
     return 3;
   }
-  // Native ticks every ~85ms: 3 sharp intact frames (~170-255ms) still feels instant
-  // while completely blocking blurry/passing labels. ZXing ticks slower (~280ms).
-  return engine === 'native' ? 3 : 2;
+  // Strong-checksum formats (CODE_128, CODE_93, EAN_13, UPC_A, QR_CODE, etc.):
+  // 2 consecutive identical reads (~90-170ms on native, ~280ms on ZXing)
+  return 2;
 }
 
 function getAllowedNativeFormats(mode: ScanMode): Set<string> {
@@ -97,23 +103,10 @@ function getZxingFormats(mode: ScanMode): Html5QrcodeSupportedFormats[] {
   return mode === 'qr' ? QR_ZXING_FORMATS : BARCODE_ZXING_FORMATS;
 }
 
-interface BarcodeBoundingBoxLike {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 interface BarcodeDetectorLike {
   detect: (
     source: ImageBitmapSource
-  ) => Promise<
-    Array<{
-      rawValue: string;
-      format?: string;
-      boundingBox?: BarcodeBoundingBoxLike;
-    }>
-  >;
+  ) => Promise<Array<{ rawValue: string; format?: string }>>;
 }
 
 interface BarcodeDetectorCtor {
@@ -249,181 +242,6 @@ async function decodeImageFileByMode(
 }
 
 /**
- * Fast (<1ms) contrast & edge-steepness check on the cropped viewfinder frame.
- * Rejects blurry, out-of-focus, motion-smeared, or washed-out frames before
- * any barcode/QR decoder is allowed to run.
- */
-function analyzeFrameSharpness(
-  sourceCanvas: HTMLCanvasElement,
-  workCanvas: HTMLCanvasElement,
-  mode: ScanMode
-): { ok: boolean; reason: 'none' | 'blur' | 'dim'; contrast: number } {
-  try {
-    const sw = sourceCanvas.width;
-    const sh = sourceCanvas.height;
-    if (sw < 32 || sh < 24) {
-      return { ok: false, reason: 'none', contrast: 0 };
-    }
-
-    const maxW = mode === 'qr' ? 220 : 360;
-    const maxH = mode === 'qr' ? 220 : 180;
-    const scale = Math.min(1, maxW / sw, maxH / sh);
-    const w = Math.max(24, Math.floor(sw * scale));
-    const h = Math.max(20, Math.floor(sh * scale));
-
-    workCanvas.width = w;
-    workCanvas.height = h;
-    const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return { ok: true, reason: 'none', contrast: 128 };
-
-    ctx.drawImage(sourceCanvas, 0, 0, w, h);
-    const data = ctx.getImageData(0, 0, w, h).data;
-
-    // 1. Grayscale contrast (p95 - p5) from luminance histogram
-    const lumHist = new Uint32Array(256);
-    const gray = new Uint8Array(w * h);
-    const marginX = Math.max(1, Math.floor(w * 0.06));
-    const marginY = Math.max(1, Math.floor(h * 0.12));
-    let totalSamples = 0;
-
-    for (let y = marginY; y < h - marginY; y++) {
-      const rowOffset = y * w;
-      for (let x = marginX; x < w - marginX; x++) {
-        const idx = (rowOffset + x) * 4;
-        const g = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
-        gray[rowOffset + x] = g;
-        lumHist[g]++;
-        totalSamples++;
-      }
-    }
-
-    if (totalSamples < 40) return { ok: false, reason: 'none', contrast: 0 };
-
-    const p5Target = Math.floor(totalSamples * 0.05);
-    const p95Target = Math.floor(totalSamples * 0.95);
-    let acc = 0;
-    let p5 = 0;
-    let p95 = 255;
-    let foundP5 = false;
-    for (let i = 0; i < 256; i++) {
-      acc += lumHist[i];
-      if (!foundP5 && acc >= p5Target) {
-        p5 = i;
-        foundP5 = true;
-      }
-      if (acc >= p95Target) {
-        p95 = i;
-        break;
-      }
-    }
-
-    const contrast = p95 - p5;
-    if (contrast < 48) {
-      return {
-        ok: false,
-        reason: contrast >= 26 ? 'dim' : 'none',
-        contrast,
-      };
-    }
-
-    // 2. Edge-steepness sharpness check (top 10% pixel-to-pixel transitions)
-    const edgeHist = new Uint32Array(256);
-    let edgeCount = 0;
-
-    if (mode === 'barcode') {
-      // Sample 5 horizontal scanlines across the center barcode band
-      const yFracs = [0.3, 0.4, 0.5, 0.6, 0.7];
-      for (const frac of yFracs) {
-        const y = Math.min(h - marginY - 1, Math.max(marginY, Math.floor(h * frac)));
-        const rowOffset = y * w;
-        for (let x = marginX; x < w - marginX - 1; x++) {
-          const diff = Math.abs(gray[rowOffset + x + 1] - gray[rowOffset + x]);
-          edgeHist[diff]++;
-          edgeCount++;
-        }
-      }
-    } else {
-      // Sample both horizontal & vertical edges across center QR square
-      const step = Math.max(1, Math.floor((h - marginY * 2) / 14));
-      for (let y = marginY; y < h - marginY - 1; y += step) {
-        const rowOffset = y * w;
-        for (let x = marginX; x < w - marginX - 1; x++) {
-          const dh = Math.abs(gray[rowOffset + x + 1] - gray[rowOffset + x]);
-          const dv = Math.abs(gray[rowOffset + w + x] - gray[rowOffset + x]);
-          const d = dh > dv ? dh : dv;
-          edgeHist[d]++;
-          edgeCount++;
-        }
-      }
-    }
-
-    if (edgeCount < 20) return { ok: false, reason: 'blur', contrast };
-
-    const p90EdgeTarget = Math.floor(edgeCount * 0.9);
-    let edgeAcc = 0;
-    let p90Edge = 0;
-    for (let i = 0; i < 256; i++) {
-      edgeAcc += edgeHist[i];
-      if (edgeAcc >= p90EdgeTarget) {
-        p90Edge = i;
-        break;
-      }
-    }
-
-    const edgeRatio = p90Edge / contrast;
-    // Sharp printed barcodes produce crisp 1px jumps (ratio ~0.45-0.90).
-    // Blurry/out-of-focus frames smear edges across 4+ px (ratio < 0.34).
-    const minEdgeRatio = mode === 'qr' ? 0.32 : 0.35;
-    if (p90Edge < 24 || edgeRatio < minEdgeRatio) {
-      return { ok: false, reason: 'blur', contrast };
-    }
-
-    return { ok: true, reason: 'none', contrast };
-  } catch {
-    return { ok: true, reason: 'none', contrast: 128 };
-  }
-}
-
-/**
- * Ensures the detected barcode/QR bounding box lies completely inside the frame
- * with quiet-zone margin and sufficient size (never clipped or too far away).
- */
-function checkBoundingBoxIntact(
-  box: BarcodeBoundingBoxLike | undefined,
-  canvasW: number,
-  canvasH: number,
-  mode: ScanMode
-): { ok: true } | { ok: false; reason: 'clipped' | 'too_far' } {
-  if (!box || box.width <= 0 || box.height <= 0) {
-    return { ok: true };
-  }
-
-  const padX = canvasW * 0.025;
-  const padY = canvasH * 0.03;
-
-  if (
-    box.x < padX ||
-    box.y < padY ||
-    box.x + box.width > canvasW - padX ||
-    box.y + box.height > canvasH - padY
-  ) {
-    return { ok: false, reason: 'clipped' };
-  }
-
-  if (mode === 'barcode' && box.width < canvasW * 0.24) {
-    return { ok: false, reason: 'too_far' };
-  }
-  if (
-    mode === 'qr' &&
-    Math.max(box.width, box.height) < Math.min(canvasW, canvasH) * 0.24
-  ) {
-    return { ok: false, reason: 'too_far' };
-  }
-
-  return { ok: true };
-}
-
-/**
  * Maps the visible aiming frame element onto exact source pixels inside the raw
  * video feed accounting for CSS object-cover scaling and centering.
  * Only pixels inside this rectangle are ever sent to BarcodeDetector or ZXing.
@@ -521,7 +339,6 @@ export function BarcodeScanner({
   const scanLoopTimerRef = useRef<number | null>(null);
   const blackCheckTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const sharpnessCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const luminanceCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const nativeDetectorsRef = useRef<{
     barcode?: NativeDetectorEntry | null;
@@ -542,6 +359,22 @@ export function BarcodeScanner({
   const [scanMode, setScanMode] = useState<ScanMode>(() => readStoredScanMode());
   const scanModeRef = useRef<ScanMode>(scanMode);
   scanModeRef.current = scanMode;
+
+  const [confirmBeforeSave, setConfirmBeforeSave] = useState<boolean>(() =>
+    readStoredConfirmBeforeSave()
+  );
+  const confirmBeforeSaveRef = useRef<boolean>(confirmBeforeSave);
+  confirmBeforeSaveRef.current = confirmBeforeSave;
+
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    code: string;
+    formatLabel?: string;
+  } | null>(null);
+  const pendingConfirmRef = useRef<{
+    code: string;
+    formatLabel?: string;
+  } | null>(null);
+  pendingConfirmRef.current = pendingConfirm;
 
   const [isCameraRunning, setIsCameraRunning] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
@@ -658,72 +491,109 @@ export function BarcodeScanner({
     setAimHint('none');
   }, [stopScanLoops]);
 
-  const handleDecoded = useCallback(
-    (
-      rawText: string,
-      formatLabel?: string,
-      engine: 'native' | 'zxing' = 'native'
-    ) => {
-      const clean = rawText.trim();
-      if (!clean) return;
+  const handleDecoded = useCallback((rawText: string, formatLabel?: string) => {
+    if (pendingConfirmRef.current) return;
 
-      // Basic sanity floor against stray short partial fragments in live video
-      const minLen = scanModeRef.current === 'barcode' ? 6 : 3;
-      if (clean.length < minLen) return;
+    const clean = rawText.trim();
+    if (!clean) return;
 
-      const now = Date.now();
-      const normalized = clean.toUpperCase();
-      const isSameCode = lastScanRef.current.code.toUpperCase() === normalized;
-      // 2.4s cooldown for the exact same label; 450ms for the next different parcel
-      if (isSameCode && now - lastScanRef.current.time < 2400) {
-        return;
+    // Basic sanity floor against stray short partial fragments in live video
+    const minLen = scanModeRef.current === 'barcode' ? 6 : 3;
+    if (clean.length < minLen) return;
+
+    const now = Date.now();
+    const normalized = clean.toUpperCase();
+    const isSameCode = lastScanRef.current.code.toUpperCase() === normalized;
+    // 2.4s cooldown for the exact same label; 450ms for the next different parcel
+    if (isSameCode && now - lastScanRef.current.time < 2400) {
+      return;
+    }
+    if (!isSameCode && now - lastScanRef.current.time < 450) {
+      return;
+    }
+    if (isHandlingCodeRef.current) return;
+
+    // Multi-frame consistency check: blocks single-frame blurry/partial misreads
+    const requiredHits = getRequiredLiveConfirmations(formatLabel);
+    const pending = pendingCandidateRef.current;
+    if (
+      pending &&
+      pending.code === normalized &&
+      now - pending.lastTime <= CANDIDATE_WINDOW_MS
+    ) {
+      pending.count += 1;
+      pending.lastTime = now;
+    } else {
+      pendingCandidateRef.current = {
+        code: normalized,
+        count: 1,
+        lastTime: now,
+      };
+    }
+
+    if ((pendingCandidateRef.current?.count || 0) < requiredHits) {
+      setAimHint('locking');
+      return;
+    }
+
+    pendingCandidateRef.current = null;
+    setAimHint('none');
+
+    // Optional review gate: show the decoded resi clearly before saving
+    if (confirmBeforeSaveRef.current) {
+      setPendingConfirm({ code: clean, formatLabel });
+      return;
+    }
+
+    lastScanRef.current = { code: clean, time: now };
+    isHandlingCodeRef.current = true;
+    // Fire immediately without blocking the camera on Google Sheets network latency
+    void onResiDetectedRef.current(clean, formatLabel);
+    window.setTimeout(() => {
+      isHandlingCodeRef.current = false;
+    }, 350);
+  }, []);
+
+  const handleConfirmPendingSave = useCallback(() => {
+    const item = pendingConfirmRef.current;
+    if (!item) return;
+    setPendingConfirm(null);
+    pendingConfirmRef.current = null;
+    lastScanRef.current = { code: item.code, time: Date.now() };
+    void onResiDetectedRef.current(item.code, item.formatLabel);
+  }, []);
+
+  const handleCancelPendingSave = useCallback(() => {
+    setPendingConfirm(null);
+    pendingConfirmRef.current = null;
+    pendingCandidateRef.current = null;
+    lastScanRef.current = { code: '', time: Date.now() };
+  }, []);
+
+  const handleToggleConfirmBeforeSave = useCallback(() => {
+    setConfirmBeforeSave((prev) => {
+      const next = !prev;
+      confirmBeforeSaveRef.current = next;
+      if (!next) {
+        setPendingConfirm(null);
+        pendingConfirmRef.current = null;
       }
-      if (!isSameCode && now - lastScanRef.current.time < 450) {
-        return;
+      try {
+        localStorage.setItem(STORAGE_CONFIRM_SAVE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
       }
-      if (isHandlingCodeRef.current) return;
-
-      // Multi-frame consistency check on sharp, intact frames only
-      const requiredHits = getRequiredLiveConfirmations(formatLabel, engine);
-      const pending = pendingCandidateRef.current;
-      if (
-        pending &&
-        pending.code === normalized &&
-        now - pending.lastTime <= CANDIDATE_WINDOW_MS
-      ) {
-        pending.count += 1;
-        pending.lastTime = now;
-      } else {
-        pendingCandidateRef.current = {
-          code: normalized,
-          count: 1,
-          lastTime: now,
-        };
-      }
-
-      if ((pendingCandidateRef.current?.count || 0) < requiredHits) {
-        setAimHint('locking');
-        return;
-      }
-
-      pendingCandidateRef.current = null;
-      setAimHint('none');
-      lastScanRef.current = { code: clean, time: now };
-      isHandlingCodeRef.current = true;
-      // Fire immediately without blocking the camera on Google Sheets network latency
-      void onResiDetectedRef.current(clean, formatLabel);
-      window.setTimeout(() => {
-        isHandlingCodeRef.current = false;
-      }, 350);
-    },
-    []
-  );
+      return next;
+    });
+  }, []);
 
   const handleSelectScanMode = useCallback((nextMode: ScanMode) => {
     setScanMode(nextMode);
     scanModeRef.current = nextMode;
     lastScanRef.current = { code: '', time: 0 };
     pendingCandidateRef.current = null;
+    setPendingConfirm(null);
+    pendingConfirmRef.current = null;
     setAimHint('none');
     setCameraError(null);
     try {
@@ -747,9 +617,6 @@ export function BarcodeScanner({
     if (!canvasRef.current) {
       canvasRef.current = document.createElement('canvas');
     }
-    if (!sharpnessCanvasRef.current) {
-      sharpnessCanvasRef.current = document.createElement('canvas');
-    }
     if (!luminanceCanvasRef.current) {
       luminanceCanvasRef.current = document.createElement('canvas');
     }
@@ -772,8 +639,6 @@ export function BarcodeScanner({
     }, 2000);
 
     let lastFallbackAttempt = 0;
-    let consecutiveBlurFrames = 0;
-    let consecutiveDimFrames = 0;
 
     const tick = async () => {
       if (!isMountedRef.current || !streamRef.current) return;
@@ -790,6 +655,14 @@ export function BarcodeScanner({
         void video.play().catch(() => {});
       }
 
+      // Pause background decoding while user reviews a scanned number
+      if (pendingConfirmRef.current) {
+        scanLoopTimerRef.current = window.setTimeout(() => {
+          void tick();
+        }, 160);
+        return;
+      }
+
       const activeMode = scanModeRef.current;
       const native = nativeDetectorsRef.current[activeMode] ?? null;
       const allowedNative = getAllowedNativeFormats(activeMode);
@@ -800,8 +673,7 @@ export function BarcodeScanner({
           // STRICT FRAME-ONLY CROP: never send pixels outside the active frame to any decoder!
           const crop = getFrameCropRectInVideo(video, frameEl);
           const canvas = canvasRef.current;
-          const workCanvas = sharpnessCanvasRef.current;
-          if (crop && canvas && workCanvas) {
+          if (crop && canvas) {
             const maxDim = 1280;
             const scale = Math.min(1, maxDim / Math.max(crop.sw, crop.sh));
             canvas.width = Math.max(1, Math.floor(crop.sw * scale));
@@ -821,101 +693,56 @@ export function BarcodeScanner({
                 canvas.height
               );
 
-              // BLUR / FOCUS GATE: refuse to decode blurry, smeared, or dim frames
-              const sharpness = analyzeFrameSharpness(canvas, workCanvas, activeMode);
-              if (!sharpness.ok) {
-                pendingCandidateRef.current = null;
-                if (sharpness.reason === 'blur') {
-                  consecutiveBlurFrames += 1;
-                  consecutiveDimFrames = 0;
-                  if (consecutiveBlurFrames >= 2) {
-                    setAimHint('blur');
-                  }
-                } else if (sharpness.reason === 'dim') {
-                  consecutiveDimFrames += 1;
-                  consecutiveBlurFrames = 0;
-                  if (consecutiveDimFrames >= 3) {
-                    setAimHint('dim');
-                  }
-                } else {
-                  consecutiveBlurFrames = 0;
-                  consecutiveDimFrames = 0;
-                  setAimHint('none');
-                }
-              } else {
-                consecutiveBlurFrames = 0;
-                consecutiveDimFrames = 0;
+              let found = false;
 
-                let found = false;
-                let rejectedHint: AimHint | null = null;
-
-                // 1. Hardware-accelerated native BarcodeDetector on sharp cropped frame only
-                if (native) {
-                  try {
-                    const results = await native.detector.detect(canvas);
-                    const match = results.find(
-                      (r) =>
-                        r.rawValue?.trim() &&
-                        (!r.format || allowedNative.has(r.format.toLowerCase()))
+              // 1. Hardware-accelerated native BarcodeDetector on cropped frame only
+              if (native) {
+                try {
+                  const results = await native.detector.detect(canvas);
+                  const match = results.find(
+                    (r) =>
+                      r.rawValue?.trim() &&
+                      (!r.format || allowedNative.has(r.format.toLowerCase()))
+                  );
+                  if (match?.rawValue?.trim()) {
+                    found = true;
+                    handleDecoded(
+                      match.rawValue,
+                      match.format?.toUpperCase()
                     );
-                    if (match?.rawValue?.trim()) {
-                      const boxCheck = checkBoundingBoxIntact(
-                        match.boundingBox,
-                        canvas.width,
-                        canvas.height,
-                        activeMode
-                      );
-                      if (!boxCheck.ok) {
-                        // Barcode/QR is clipped by the edge or too far/tiny — refuse to read!
-                        found = true;
-                        pendingCandidateRef.current = null;
-                        rejectedHint = boxCheck.reason;
-                      } else {
-                        found = true;
-                        handleDecoded(
-                          match.rawValue,
-                          match.format?.toUpperCase(),
-                          'native'
-                        );
-                      }
+                  }
+                } catch {
+                  // Ignore single-frame detection errors
+                }
+              }
+
+              if (!found && !pendingCandidateRef.current) {
+                setAimHint('none');
+              }
+
+              // 2. Mode-specific ZXing fallback on the exact same cropped frame
+              const now = Date.now();
+              const fallbackIntervalMs =
+                !native || !native.hasFastSupport ? 280 : 600;
+              const shouldRunZxingFallback =
+                !found && now - lastFallbackAttempt > fallbackIntervalMs;
+
+              if (shouldRunZxingFallback) {
+                lastFallbackAttempt = now;
+                const blob = await new Promise<Blob | null>((resolve) =>
+                  canvas.toBlob(resolve, 'image/jpeg', 0.92)
+                );
+                if (blob && streamRef.current && scanModeRef.current === activeMode) {
+                  const file = new File([blob], 'frame.jpg', {
+                    type: 'image/jpeg',
+                  });
+                  try {
+                    const decoded = await decodeFileWithZxing(file, activeMode);
+                    if (decoded?.text && scanModeRef.current === activeMode) {
+                      handleDecoded(decoded.text, decoded.formatLabel);
                     }
                   } catch {
-                    // Ignore single-frame detection errors
-                  }
-                }
-
-                if (rejectedHint) {
-                  setAimHint(rejectedHint);
-                } else if (!found && !pendingCandidateRef.current) {
-                  setAimHint('none');
-                }
-
-                // 2. Mode-specific ZXing fallback on the exact same sharp cropped frame
-                const now = Date.now();
-                const fallbackIntervalMs =
-                  !native || !native.hasFastSupport ? 280 : 600;
-                const shouldRunZxingFallback =
-                  !found &&
-                  !rejectedHint &&
-                  now - lastFallbackAttempt > fallbackIntervalMs;
-
-                if (shouldRunZxingFallback) {
-                  lastFallbackAttempt = now;
-                  const blob = await new Promise<Blob | null>((resolve) =>
-                    canvas.toBlob(resolve, 'image/jpeg', 0.92)
-                  );
-                  if (blob && streamRef.current && scanModeRef.current === activeMode) {
-                    const file = new File([blob], 'frame.jpg', {
-                      type: 'image/jpeg',
-                    });
-                    try {
-                      const decoded = await decodeFileWithZxing(file, activeMode);
-                      if (decoded?.text && scanModeRef.current === activeMode) {
-                        handleDecoded(decoded.text, decoded.formatLabel, 'zxing');
-                      }
-                    } catch {
-                      // Cropped frame had no matching code for this mode
-                    }
+                    // Cropped frame had no matching code for this mode
                   }
                 }
               }
@@ -1237,7 +1064,14 @@ export function BarcodeScanner({
     try {
       const decoded = await decodeImageFileByMode(file, activeMode);
       if (decoded?.text) {
-        await onResiDetectedRef.current(decoded.text, decoded.formatLabel);
+        if (confirmBeforeSaveRef.current) {
+          setPendingConfirm({
+            code: decoded.text,
+            formatLabel: decoded.formatLabel,
+          });
+        } else {
+          await onResiDetectedRef.current(decoded.text, decoded.formatLabel);
+        }
       } else {
         setCameraError(
           activeMode === 'qr'
@@ -1413,29 +1247,11 @@ export function BarcodeScanner({
                 }`}
               >
                 {/* Mode-specific inner aiming guide */}
-                {!flashOverlay && scanMode === 'barcode' && (
-                  <div
-                    className={`absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] transition-colors duration-100 ${
-                      aimHint === 'blur' ||
-                      aimHint === 'dim' ||
-                      aimHint === 'clipped' ||
-                      aimHint === 'too_far'
-                        ? 'bg-amber-400/90 shadow-[0_0_8px_rgba(251,191,36,0.8)]'
-                        : 'bg-teal-400/90 shadow-[0_0_8px_rgba(45,212,191,0.85)]'
-                    }`}
-                  />
+                {!flashOverlay && !pendingConfirm && scanMode === 'barcode' && (
+                  <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] bg-teal-400/90 shadow-[0_0_8px_rgba(45,212,191,0.85)]" />
                 )}
-                {!flashOverlay && scanMode === 'qr' && (
-                  <div
-                    className={`absolute inset-3 rounded-lg border transition-colors duration-100 ${
-                      aimHint === 'blur' ||
-                      aimHint === 'dim' ||
-                      aimHint === 'clipped' ||
-                      aimHint === 'too_far'
-                        ? 'border-amber-300/60'
-                        : 'border-white/25'
-                    }`}
-                  />
+                {!flashOverlay && !pendingConfirm && scanMode === 'qr' && (
+                  <div className="absolute inset-3 rounded-lg border border-white/25" />
                 )}
 
                 {(() => {
@@ -1446,14 +1262,9 @@ export function BarcodeScanner({
                         ? 'border-amber-400'
                         : flashOverlay?.kind === 'error'
                           ? 'border-red-400'
-                          : aimHint === 'blur' ||
-                              aimHint === 'dim' ||
-                              aimHint === 'clipped' ||
-                              aimHint === 'too_far'
-                            ? 'border-amber-400'
-                            : aimHint === 'locking'
-                              ? 'border-emerald-300'
-                              : 'border-teal-400';
+                          : aimHint === 'locking'
+                            ? 'border-emerald-300'
+                            : 'border-teal-400';
                   return (
                     <>
                       <span
@@ -1476,7 +1287,7 @@ export function BarcodeScanner({
           )}
 
           {/* Subtle top indicator identifying the active scan mode over the darkened outer area */}
-          {isCameraRunning && !flashOverlay && (
+          {isCameraRunning && !flashOverlay && !pendingConfirm && (
             <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-4">
               <p className="text-[11px] font-semibold tracking-wider uppercase text-white/95 drop-shadow">
                 {scanMode === 'qr'
@@ -1487,38 +1298,62 @@ export function BarcodeScanner({
           )}
 
           {/* Clean bottom scrim prompt when live camera is ready */}
-          {isCameraRunning && !flashOverlay && !blackFrameWarning && (
+          {isCameraRunning && !flashOverlay && !pendingConfirm && !blackFrameWarning && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 pt-8 pb-3.5 px-4 text-center">
               <p
                 className={`text-xs font-medium tracking-wide drop-shadow transition-colors ${
-                  aimHint === 'blur' ||
-                  aimHint === 'dim' ||
-                  aimHint === 'clipped' ||
-                  aimHint === 'too_far'
-                    ? 'text-amber-300 font-semibold'
-                    : aimHint === 'locking'
-                      ? 'text-emerald-300 font-semibold'
-                      : 'text-white'
+                  aimHint === 'locking'
+                    ? 'text-emerald-300 font-semibold'
+                    : 'text-white'
                 }`}
               >
                 {lastFeedback?.kind === 'saving'
                   ? 'Menyimpan resi...'
-                  : aimHint === 'blur'
-                    ? 'Gambar masih buram — tahan sampai fokus jelas'
-                    : aimHint === 'dim'
-                      ? 'Kurang cahaya / kontras rendah — nyalakan senter'
-                      : aimHint === 'clipped'
-                        ? scanMode === 'qr'
-                          ? 'Jauhkan sedikit — kotak QR belum masuk utuh'
-                          : 'Jauhkan sedikit — ujung barcode belum masuk utuh'
-                        : aimHint === 'too_far'
-                          ? 'Dekatkan kamera agar kode terlihat jelas'
-                          : aimHint === 'locking'
-                            ? 'Fokus jelas — mengunci kode...'
-                            : scanMode === 'qr'
-                              ? 'Arahkan kode QR tepat ke dalam bingkai persegi'
-                              : 'Masukkan seluruh barcode (ujung kiri ke kanan) ke dalam bingkai'}
+                  : aimHint === 'locking'
+                    ? 'Memverifikasi kode...'
+                    : scanMode === 'qr'
+                      ? 'Arahkan kode QR tepat ke dalam bingkai persegi'
+                      : 'Masukkan seluruh barcode (ujung kiri ke kanan) ke dalam bingkai'}
               </p>
+            </div>
+          )}
+
+          {/* Optional confirm-before-save review card so zero wrong numbers get saved */}
+          {pendingConfirm && (
+            <div
+              role="dialog"
+              aria-label="Konfirmasi nomor resi"
+              className="absolute inset-0 bg-slate-950/82 backdrop-blur-[2px] flex items-center justify-center p-4"
+            >
+              <div className="w-full max-w-xs bg-white rounded-2xl p-4 shadow-xl text-center space-y-3">
+                <p className="text-xs font-semibold text-slate-500">
+                  Cek nomor resi sebelum disimpan
+                </p>
+                <p className="text-xl font-mono font-bold text-slate-900 break-all tracking-tight">
+                  {pendingConfirm.code}
+                </p>
+                {pendingConfirm.formatLabel && (
+                  <p className="text-[11px] text-slate-500">
+                    Format: {pendingConfirm.formatLabel}
+                  </p>
+                )}
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCancelPendingSave}
+                    className="min-h-[44px] px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                  >
+                    Ulangi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmPendingSave}
+                    className="min-h-[44px] px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-xs font-semibold text-white"
+                  >
+                    Simpan
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1731,6 +1566,18 @@ export function BarcodeScanner({
               )}
             </div>
           )}
+
+          <label className="flex items-center gap-2.5 pt-1 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={confirmBeforeSave}
+              onChange={handleToggleConfirmBeforeSave}
+              className="w-4 h-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600 shrink-0"
+            />
+            <span className="text-xs text-slate-700">
+              Cek nomor resi dulu sebelum simpan
+            </span>
+          </label>
 
           {!isCameraRunning && (
             <p className="text-[11px] text-slate-500 leading-relaxed">
