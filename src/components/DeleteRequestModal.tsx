@@ -5,26 +5,31 @@ import { formatDisplayDate } from '../lib/dateAndAudio';
 import { OWNER_EMAIL } from '../lib/firebase';
 
 interface DeleteRequestModalProps {
-  record: ScanRecord | null;
+  records: ScanRecord[];
   onClose: () => void;
-  onSubmit: (record: ScanRecord, reason: string) => Promise<void>;
+  onSubmit: (records: ScanRecord[], reason: string) => Promise<void>;
 }
 
 export function DeleteRequestModal({
-  record,
+  records,
   onClose,
   onSubmit,
 }: DeleteRequestModalProps) {
   const [reason, setReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  if (!record) return null;
+  if (records.length === 0) return null;
+
+  const isBulk = records.length > 1;
+  const single = records[0];
+  const previewList = records.slice(0, 6);
+  const remaining = records.length - previewList.length;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
     try {
-      await onSubmit(record, reason);
+      await onSubmit(records, reason);
       setReason('');
       onClose();
     } finally {
@@ -53,12 +58,37 @@ export function DeleteRequestModal({
                 id="delete-request-title"
                 className="text-base font-bold text-slate-900"
               >
-                Minta persetujuan hapus
+                {isBulk
+                  ? `Minta izin hapus ${records.length} resi`
+                  : 'Minta persetujuan hapus'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                Resi <span className="font-mono font-semibold text-slate-800">{record.resi}</span> ({formatDisplayDate(record.dateIso)}
-                {record.ekspedisi ? ` · ${record.ekspedisi}` : ''}) belum dihapus sampai disetujui oleh pemilik{' '}
-                <span className="font-mono text-slate-800">{OWNER_EMAIL}</span>.
+                {isBulk ? (
+                  <>
+                    <span className="font-semibold text-slate-800">
+                      {records.length} resi yang ditandai
+                    </span>{' '}
+                    belum dihapus sampai disetujui oleh pemilik{' '}
+                    <span className="font-mono text-slate-800">
+                      {OWNER_EMAIL}
+                    </span>
+                    .
+                  </>
+                ) : (
+                  <>
+                    Resi{' '}
+                    <span className="font-mono font-semibold text-slate-800">
+                      {single.resi}
+                    </span>{' '}
+                    ({formatDisplayDate(single.dateIso)}
+                    {single.ekspedisi ? ` · ${single.ekspedisi}` : ''}) belum
+                    dihapus sampai disetujui oleh pemilik{' '}
+                    <span className="font-mono text-slate-800">
+                      {OWNER_EMAIL}
+                    </span>
+                    .
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -71,6 +101,24 @@ export function DeleteRequestModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {isBulk && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 max-h-32 overflow-y-auto">
+            <ul className="space-y-1 text-xs font-mono text-amber-950">
+              {previewList.map((r) => (
+                <li key={r.docId || r.resi} className="truncate">
+                  • {r.resi}
+                  {r.ekspedisi ? ` · ${r.ekspedisi}` : ''}
+                </li>
+              ))}
+            </ul>
+            {remaining > 0 && (
+              <p className="text-[11px] text-amber-800 mt-1 tabular-nums">
+                + {remaining} resi lainnya
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <label
@@ -102,9 +150,13 @@ export function DeleteRequestModal({
           <button
             type="submit"
             disabled={isSubmitting}
-            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 text-white text-xs font-semibold transition-colors"
+            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 text-white text-xs font-semibold transition-colors whitespace-nowrap"
           >
-            {isSubmitting ? 'Mengirim...' : 'Kirim Permintaan'}
+            {isSubmitting
+              ? 'Mengirim...'
+              : isBulk
+                ? `Kirim (${records.length})`
+                : 'Kirim Permintaan'}
           </button>
         </div>
       </form>

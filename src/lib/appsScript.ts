@@ -136,7 +136,7 @@ function doGet(e) {
     }
     return jsonOut_({
       ok: true,
-      version: 4,
+      version: 5,
       hasDatabaseTab: dbInfo.hasDatabaseTab,
       sheetNames: dbInfo.sheetNames,
       spreadsheetTitle: SpreadsheetApp.getActiveSpreadsheet().getName(),
@@ -244,6 +244,36 @@ function doPost(e) {
         return jsonOut_({ ok: true, status: 'deleted', deletedCount: 1 });
       }
       return jsonOut_({ ok: false, error: 'Nomor baris tidak valid' });
+    }
+
+    if (body.action === 'deleteMany') {
+      var rawList = Array.isArray(body.resis) ? body.resis : [];
+      var targetMap = {};
+      var targetCount = 0;
+      for (var t = 0; t < rawList.length; t++) {
+        var key = String(rawList[t] || '').trim().toUpperCase();
+        if (key && !targetMap[key]) {
+          targetMap[key] = true;
+          targetCount += 1;
+        }
+      }
+      if (targetCount === 0) {
+        return jsonOut_({ ok: false, error: 'Daftar resi kosong' });
+      }
+      var allValues = sheet.getDataRange().getDisplayValues();
+      var removed = 0;
+      for (var m = allValues.length - 1; m >= 1; m--) {
+        var cellResi = String(allValues[m][1] || '').trim().toUpperCase();
+        if (cellResi && targetMap[cellResi]) {
+          sheet.deleteRow(m + 1);
+          removed += 1;
+        }
+      }
+      return jsonOut_({
+        ok: true,
+        status: removed > 0 ? 'deleted' : 'not_found',
+        deletedCount: removed
+      });
     }
 
     return jsonOut_({ ok: false, error: 'Aksi tidak dikenal' });
@@ -485,4 +515,70 @@ export async function deleteScriptRow(
     status: data.status || 'deleted',
     deletedCount: typeof data.deletedCount === 'number' ? data.deletedCount : undefined,
   };
+}
+
+export async function deleteManyScriptRows(
+  scriptUrl: string,
+  items: Array<{ resi: string; rowNumber?: number }>
+): Promise<{ deletedCount: number; usedFallback: boolean }> {
+  const uniqueByKey = new Map<string, { resi: string; rowNumber: number }>();
+  for (const item of items) {
+    const clean = item.resi.trim();
+    const key = clean.toUpperCase();
+    if (!key) continue;
+    if (!uniqueByKey.has(key)) {
+      uniqueByKey.set(key, { resi: clean, rowNumber: item.rowNumber || 0 });
+    }
+  }
+  const uniqueItems = Array.from(uniqueByKey.values());
+  if (uniqueItems.length === 0) {
+    return { deletedCount: 0, usedFallback: false };
+  }
+
+  const res = await fetch(scriptUrl, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8',
+    },
+    body: JSON.stringify({
+      action: 'deleteMany',
+      resis: uniqueItems.map((i) => i.resi),
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Gagal menghapus baris massal (kode ${res.status}).`);
+  }
+
+  let data: { ok?: boolean; deletedCount?: number; error?: string };
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    throw new Error(
+      'Respon tidak terbaca saat menghapus massal di spreadsheet. Pastikan Apps Script terbaru (v5) sudah di-Deploy ulang.'
+    );
+  }
+
+  if (data.ok) {
+    return {
+      deletedCount:
+        typeof data.deletedCount === 'number' ? data.deletedCount : 0,
+      usedFallback: false,
+    };
+  }
+
+  // Fallback for older Apps Script versions (v3/v4) that do not support deleteMany yet
+  if (data.error && /aksi tidak dikenal/i.test(data.error)) {
+    // Delete highest rowNumber first so shifted rows never collide on v3 scripts
+    const ordered = [...uniqueItems].sort((a, b) => b.rowNumber - a.rowNumber);
+    let total = 0;
+    for (const item of ordered) {
+      const r = await deleteScriptRow(scriptUrl, item.rowNumber, item.resi);
+      total += r.deletedCount ?? 1;
+    }
+    return { deletedCount: total, usedFallback: true };
+  }
+
+  throw new Error(data.error || 'Gagal menghapus baris massal di spreadsheet.');
 }

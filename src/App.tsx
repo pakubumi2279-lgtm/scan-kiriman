@@ -11,6 +11,7 @@ import {
 } from './types';
 import {
   addScriptRow,
+  deleteManyScriptRows,
   deleteScriptRow,
   listScriptRows,
   ScriptConnectionInfo,
@@ -28,12 +29,14 @@ import {
   isVerifiedOwner,
   OWNER_EMAIL,
   rejectDeleteRequest,
+  rejectDeleteRequestsBatch,
   reloadOwnerVerificationStatus,
   sendOwnerVerificationEmail,
   signInOwnerWithEmailPassword,
   signInOwnerWithGoogle,
   signOutAccount,
   submitDeleteRequest,
+  submitDeleteRequestsBatch,
   subscribeCourierRules,
   subscribeDeleteRequests,
   subscribeScans,
@@ -133,6 +136,21 @@ function removeKnownSheetResi(scriptUrl: string, rawResi: string): void {
   }
 }
 
+function removeKnownSheetResis(scriptUrl: string, rawResis: string[]): void {
+  if (rawResis.length === 0) return;
+  const current = readKnownSheetResis(scriptUrl);
+  let changed = false;
+  for (const raw of rawResis) {
+    const key = raw.trim().toUpperCase();
+    if (key && current.delete(key)) {
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeKnownSheetResis(scriptUrl, current);
+  }
+}
+
 function readStoredConnection(): ScriptConnectionInfo | null {
   try {
     const raw = localStorage.getItem(STORAGE_CONNECTION_KEY);
@@ -177,8 +195,9 @@ export default function App() {
   const [records, setRecords] = useState<ScanRecord[]>([]);
   const [courierRules, setCourierRules] = useState<CourierRule[]>([]);
   const [deleteRequests, setDeleteRequests] = useState<DeleteRequest[]>([]);
-  const [requestModalRecord, setRequestModalRecord] =
-    useState<ScanRecord | null>(null);
+  const [requestModalRecords, setRequestModalRecords] = useState<ScanRecord[]>(
+    []
+  );
   const [isLoadingRules, setIsLoadingRules] = useState(true);
   const [isLoadingScans, setIsLoadingScans] = useState(true);
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
@@ -223,6 +242,7 @@ export default function App() {
   connectionRef.current = connection;
   const isOwnerRef = useRef<boolean>(isOwner);
   isOwnerRef.current = isOwner;
+  const bulkRequestDoneRef = useRef<(() => void) | null>(null);
 
   // Apply saved theme immediately and keep CSS vars & theme-color meta synced
   useEffect(() => {
@@ -791,6 +811,34 @@ export default function App() {
     []
   );
 
+  const deleteManyFromSheetAndNotify = useCallback(
+    async (items: Array<{ resi: string; rowNumber?: number }>) => {
+      const activeConn = connectionRef.current;
+      if (!activeConn || items.length === 0) return;
+      try {
+        const result = await deleteManyScriptRows(activeConn.scriptUrl, items);
+        removeKnownSheetResis(
+          activeConn.scriptUrl,
+          items.map((i) => i.resi)
+        );
+        setSyncNotice({
+          tone: 'info',
+          message: result.usedFallback
+            ? `${items.length} resi dihapus dari riwayat & Google Sheets. Perbarui Apps Script ke v5 agar hapus massal lebih cepat.`
+            : `${items.length} resi dihapus dari riwayat & Google Sheets sekaligus.`,
+        });
+      } catch (sheetErr) {
+        const detail =
+          sheetErr instanceof Error ? sheetErr.message : String(sheetErr);
+        setSyncNotice({
+          tone: 'warn',
+          message: `${items.length} resi terhapus di aplikasi, tetapi gagal dihapus di Google Sheets (${detail}). Pastikan kode Apps Script terbaru (v5) sudah di-Deploy ulang.`,
+        });
+      }
+    },
+    []
+  );
+
   const handleRequestDelete = useCallback(
     (record: ScanRecord) => {
       if (!isOwner || !record.docId) return;
@@ -822,10 +870,68 @@ export default function App() {
     [connection, deleteFromSheetAndNotify, isOwner]
   );
 
-  const handleSubmitDeleteRequest = useCallback(
-    async (record: ScanRecord, reason: string) => {
+  const handleRequestBulkDelete = useCallback(
+    (selected: ScanRecord[], onDone: () => void) => {
+      const valid = selected.filter((r) => Boolean(r.docId));
+      if (!isOwner || valid.length === 0) return;
+      const preview = valid
+        .slice(0, 4)
+        .map((r) => r.resi)
+        .join(', ');
+      const extra = valid.length > 4 ? `, +${valid.length - 4} lainnya` : '';
+      setConfirmDialog({
+        open: true,
+        title: `Hapus ${valid.length} resi yang ditandai?`,
+        description: `Resi (${preview}${extra}) akan dihapus permanen${
+          connection ? ' dari aplikasi dan Google Sheets' : ''
+        } oleh pemilik (${OWNER_EMAIL}).`,
+        confirmLabel: `Hapus ${valid.length} Resi`,
+        tone: 'danger',
+        onConfirm: async () => {
+          try {
+            await deleteScansBatchInFirestore(valid.map((r) => r.docId!));
+            if (connection) {
+              removeKnownSheetResis(
+                connection.scriptUrl,
+                valid.map((r) => r.resi)
+              );
+              await deleteManyFromSheetAndNotify(
+                valid.map((r) => ({
+                  resi: r.resi,
+                  rowNumber: r.sheetRowNumber,
+                }))
+              );
+            }
+            onDone();
+          } catch {
+            setLoadError(
+              `Gagal menghapus banyak data. Hanya pemilik (${OWNER_EMAIL}) yang dapat menghapus data scan.`
+            );
+          }
+        },
+      });
+    },
+    [connection, deleteManyFromSheetAndNotify, isOwner]
+  );
+
+  const handleSubmitDeleteRequests = useCallback(
+    async (targetRecords: ScanRecord[], reason: string) => {
+      if (targetRecords.length === 0) return;
       try {
-        await submitDeleteRequest(record, reason);
+        if (targetRecords.length === 1) {
+          await submitDeleteRequest(targetRecords[0], reason);
+        } else {
+          const sentCount = await submitDeleteRequestsBatch(
+            targetRecords,
+            reason
+          );
+          setSyncNotice({
+            tone: 'info',
+            message: `Permintaan hapus ${sentCount} resi terkirim. Menunggu persetujuan pemilik.`,
+          });
+        }
+        bulkRequestDoneRef.current?.();
+        bulkRequestDoneRef.current = null;
       } catch {
         setLoadError('Gagal mengirim permintaan hapus. Coba beberapa saat lagi.');
       }
@@ -857,6 +963,38 @@ export default function App() {
     [connection, deleteFromSheetAndNotify, isOwner]
   );
 
+  const handleApproveBulkDelete = useCallback(
+    async (requests: DeleteRequest[]) => {
+      if (!isOwner || requests.length === 0) return;
+      try {
+        const rowByScanId = new Map<string, number | undefined>();
+        for (const rec of recordsRef.current) {
+          if (rec.docId) {
+            rowByScanId.set(rec.docId, rec.sheetRowNumber);
+          }
+        }
+        await deleteScansBatchInFirestore(requests.map((r) => r.scanId));
+        if (connection) {
+          removeKnownSheetResis(
+            connection.scriptUrl,
+            requests.map((r) => r.resi)
+          );
+          await deleteManyFromSheetAndNotify(
+            requests.map((r) => ({
+              resi: r.resi,
+              rowNumber: rowByScanId.get(r.scanId),
+            }))
+          );
+        }
+      } catch {
+        setLoadError(
+          `Gagal menyetujui penghapusan massal. Pastikan Anda masuk sebagai pemilik (${OWNER_EMAIL}).`
+        );
+      }
+    },
+    [connection, deleteManyFromSheetAndNotify, isOwner]
+  );
+
   const handleRejectDelete = useCallback(
     async (request: DeleteRequest) => {
       if (!isOwner) return;
@@ -865,6 +1003,20 @@ export default function App() {
       } catch {
         setLoadError(
           `Gagal menolak permintaan hapus. Pastikan Anda masuk sebagai pemilik (${OWNER_EMAIL}).`
+        );
+      }
+    },
+    [isOwner]
+  );
+
+  const handleRejectBulkDelete = useCallback(
+    async (requests: DeleteRequest[]) => {
+      if (!isOwner || requests.length === 0) return;
+      try {
+        await rejectDeleteRequestsBatch(requests.map((r) => r.scanId));
+      } catch {
+        setLoadError(
+          `Gagal menolak permintaan hapus massal. Pastikan Anda masuk sebagai pemilik (${OWNER_EMAIL}).`
         );
       }
     },
@@ -1039,11 +1191,19 @@ export default function App() {
                   onRefresh={handleRefreshAll}
                   onUpdateEkspedisi={handleUpdateEkspedisi}
                   onRequestDelete={handleRequestDelete}
-                  onRequestEmployeeDelete={(record) =>
-                    setRequestModalRecord(record)
-                  }
+                  onRequestBulkDelete={handleRequestBulkDelete}
+                  onRequestEmployeeDelete={(record) => {
+                    bulkRequestDoneRef.current = null;
+                    setRequestModalRecords([record]);
+                  }}
+                  onRequestEmployeeBulkDelete={(selected, onDone) => {
+                    bulkRequestDoneRef.current = onDone;
+                    setRequestModalRecords(selected);
+                  }}
                   onApproveDelete={handleApproveDelete}
+                  onApproveBulkDelete={handleApproveBulkDelete}
                   onRejectDelete={handleRejectDelete}
+                  onRejectBulkDelete={handleRejectBulkDelete}
                 />
               </div>
             </div>
@@ -1083,11 +1243,19 @@ export default function App() {
               onRefresh={handleRefreshAll}
               onUpdateEkspedisi={handleUpdateEkspedisi}
               onRequestDelete={handleRequestDelete}
-              onRequestEmployeeDelete={(record) =>
-                setRequestModalRecord(record)
-              }
+              onRequestBulkDelete={handleRequestBulkDelete}
+              onRequestEmployeeDelete={(record) => {
+                bulkRequestDoneRef.current = null;
+                setRequestModalRecords([record]);
+              }}
+              onRequestEmployeeBulkDelete={(selected, onDone) => {
+                bulkRequestDoneRef.current = onDone;
+                setRequestModalRecords(selected);
+              }}
               onApproveDelete={handleApproveDelete}
+              onApproveBulkDelete={handleApproveBulkDelete}
               onRejectDelete={handleRejectDelete}
+              onRejectBulkDelete={handleRejectBulkDelete}
             />
           )}
 
@@ -1187,9 +1355,12 @@ export default function App() {
       />
 
       <DeleteRequestModal
-        record={requestModalRecord}
-        onClose={() => setRequestModalRecord(null)}
-        onSubmit={handleSubmitDeleteRequest}
+        records={requestModalRecords}
+        onClose={() => {
+          setRequestModalRecords([]);
+          bulkRequestDoneRef.current = null;
+        }}
+        onSubmit={handleSubmitDeleteRequests}
       />
 
       <ThemeModal

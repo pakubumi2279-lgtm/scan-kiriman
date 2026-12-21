@@ -608,3 +608,57 @@ export async function rejectDeleteRequest(scanId: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function submitDeleteRequestsBatch(
+  records: ScanRecord[],
+  rawReason: string
+): Promise<number> {
+  const valid = records.filter((r) => Boolean(r.docId));
+  if (valid.length === 0) return 0;
+  const cleanReason = rawReason.trim().slice(0, 200);
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < valid.length; i += CHUNK_SIZE) {
+      const slice = valid.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const record of slice) {
+        const scanId = record.docId!;
+        batch.set(doc(db, 'deleteRequests', scanId), {
+          scanId,
+          resi: record.resi.trim().slice(0, 120),
+          dateIso: record.dateIso,
+          rawDate: record.rawDate,
+          ekspedisi: (record.ekspedisi || '').trim().toUpperCase().slice(0, 60),
+          reason: cleanReason,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return valid.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'deleteRequests');
+  }
+}
+
+export async function rejectDeleteRequestsBatch(
+  scanIds: string[]
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(scanIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const slice = uniqueIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const scanId of slice) {
+        batch.delete(doc(db, 'deleteRequests', scanId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'deleteRequests');
+  }
+}
