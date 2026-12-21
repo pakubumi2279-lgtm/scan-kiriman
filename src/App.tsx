@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Camera, ClipboardList, Layers, LogIn, Palette, ShieldCheck } from 'lucide-react';
+import { Camera, CloudUpload, ClipboardList, Layers, LogIn, Palette, RefreshCw, ShieldCheck, WifiOff } from 'lucide-react';
 import {
   ConfirmDialogState,
   CourierRule,
@@ -65,6 +65,13 @@ import {
   saveThemeSettings,
   ThemeSettings,
 } from './lib/theme';
+import {
+  isLikelyNetworkError,
+  loadOfflineQueue,
+  OfflineScanItem,
+  saveOfflineQueue,
+  withTimeout,
+} from './lib/offlineQueue';
 
 const STORAGE_CONNECTION_KEY = 'scan_resi_apps_script_v1';
 const STORAGE_SOUND_KEY = 'scan_resi_sound_enabled_v1';
@@ -227,15 +234,25 @@ export default function App() {
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(
     null
   );
+  const [offlineQueue, setOfflineQueue] = useState<OfflineScanItem[]>(() =>
+    loadOfflineQueue()
+  );
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [isFlushingQueue, setIsFlushingQueue] = useState(false);
 
   // Refs for instant, non-blocking barcode-gun workflow & safe two-way sync
   const inFlightCodesRef = useRef<Set<string>>(new Set());
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const latestScanIdRef = useRef<number>(0);
   const isSyncingSheetRef = useRef<boolean>(false);
+  const isFlushingQueueRef = useRef<boolean>(false);
   const lastSheetSyncAtRef = useRef<number>(0);
   const recordsRef = useRef<ScanRecord[]>(records);
   recordsRef.current = records;
+  const offlineQueueRef = useRef<OfflineScanItem[]>(offlineQueue);
+  offlineQueueRef.current = offlineQueue;
   const courierRulesRef = useRef<CourierRule[]>(courierRules);
   courierRulesRef.current = courierRules;
   const connectionRef = useRef<ScriptConnectionInfo | null>(connection);
@@ -243,6 +260,50 @@ export default function App() {
   const isOwnerRef = useRef<boolean>(isOwner);
   isOwnerRef.current = isOwner;
   const bulkRequestDoneRef = useRef<(() => void) | null>(null);
+
+  const updateOfflineQueue = useCallback(
+    (updater: (prev: OfflineScanItem[]) => OfflineScanItem[]) => {
+      const nextRaw = updater(offlineQueueRef.current);
+      const next = nextRaw.filter(
+        (item) => !(item.syncedToFirestore && item.syncedToSheet)
+      );
+      offlineQueueRef.current = next;
+      setOfflineQueue(next);
+      saveOfflineQueue(next);
+    },
+    []
+  );
+
+  const upsertOfflineQueueItem = useCallback(
+    (item: OfflineScanItem) => {
+      updateOfflineQueue((prev) => {
+        const idx = prev.findIndex((p) => p.key === item.key);
+        if (idx === -1) return [...prev, item];
+        const copy = prev.slice();
+        copy[idx] = {
+          ...copy[idx],
+          ...item,
+          syncedToFirestore: copy[idx].syncedToFirestore || item.syncedToFirestore,
+          syncedToSheet: copy[idx].syncedToSheet || item.syncedToSheet,
+          firestoreDocId: item.firestoreDocId || copy[idx].firestoreDocId,
+        };
+        return copy;
+      });
+    },
+    [updateOfflineQueue]
+  );
+
+  const removeKeysFromOfflineQueue = useCallback(
+    (rawResis: string[]) => {
+      if (rawResis.length === 0) return;
+      const keys = new Set(
+        rawResis.map((r) => r.trim().toUpperCase()).filter(Boolean)
+      );
+      if (keys.size === 0) return;
+      updateOfflineQueue((prev) => prev.filter((item) => !keys.has(item.key)));
+    },
+    [updateOfflineQueue]
+  );
 
   // Apply saved theme immediately and keep CSS vars & theme-color meta synced
   useEffect(() => {
@@ -324,15 +385,55 @@ export default function App() {
     return unsub;
   }, [refreshTick]);
 
-  const enrichedRecords = useMemo(
+  const pendingFirestoreCount = useMemo(
+    () => offlineQueue.filter((item) => !item.syncedToFirestore).length,
+    [offlineQueue]
+  );
+  const pendingSheetCount = useMemo(
     () =>
-      records.map((r) => ({
+      offlineQueue.filter(
+        (item) => item.syncedToFirestore && !item.syncedToSheet
+      ).length,
+    [offlineQueue]
+  );
+
+  const enrichedRecords = useMemo(() => {
+    const queuedByKey = new Map<string, OfflineScanItem>();
+    for (const item of offlineQueue) {
+      queuedByKey.set(item.key, item);
+    }
+
+    const firestoreKeys = new Set<string>();
+    const fromFirestore: ScanRecord[] = records.map((r) => {
+      const key = r.resi.trim().toUpperCase();
+      if (key) firestoreKeys.add(key);
+      const queued = queuedByKey.get(key);
+      return {
         ...r,
         ekspedisi:
           (r.ekspedisi || '').trim() || detectEkspedisi(r.resi, courierRules),
-      })),
-    [records, courierRules]
-  );
+        pendingSync:
+          queued && !queued.syncedToSheet ? ('sheet' as const) : undefined,
+      };
+    });
+
+    const localOnly: ScanRecord[] = offlineQueue
+      .filter((item) => !item.syncedToFirestore && !firestoreKeys.has(item.key))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
+      .map((item) => ({
+        rowNumber: 0,
+        dateIso: item.dateIso,
+        rawDate: item.rawDate,
+        resi: item.resi,
+        ekspedisi:
+          (item.ekspedisi || '').trim() ||
+          detectEkspedisi(item.resi, courierRules),
+        createdAtMs: item.createdAtMs,
+        pendingSync: 'offline' as const,
+      }));
+
+    return [...localOnly, ...fromFirestore];
+  }, [records, offlineQueue, courierRules]);
 
   const handleSignInGoogle = useCallback(async () => {
     setAuthError(null);
@@ -451,8 +552,10 @@ export default function App() {
 
           // Only the verified owner can commit deletions from Google Sheets -> Firestore
           if (!isOwnerRef.current) continue;
-          // Protect in-flight and freshly scanned rows that may still be writing to Sheets
+          // Protect in-flight, queued-for-sheet, and freshly scanned rows
           if (inFlightCodesRef.current.has(key)) continue;
+          const queuedItem = offlineQueueRef.current.find((q) => q.key === key);
+          if (queuedItem && !queuedItem.syncedToSheet) continue;
           if (rec.createdAtMs && checkTime - rec.createdAtMs < FRESH_SCAN_GRACE_MS) {
             continue;
           }
@@ -468,6 +571,19 @@ export default function App() {
         // Remember every row currently present in Google Sheets
         for (const key of sheetRowByKey.keys()) {
           knownSet.add(key);
+        }
+
+        // Mark any already-Firestore-synced queued items as done if already present in Sheet
+        if (sheetRowByKey.size > 0 && offlineQueueRef.current.length > 0) {
+          updateOfflineQueue((prev) =>
+            prev.map((item) =>
+              item.syncedToFirestore &&
+              !item.syncedToSheet &&
+              sheetRowByKey.has(item.key)
+                ? { ...item, syncedToSheet: true }
+                : item
+            )
+          );
         }
 
         // Safety guard against accidentally wiping many rows when a blank tab is read
@@ -525,8 +641,235 @@ export default function App() {
         setIsSyncingSheet(false);
       }
     },
-    []
+    [updateOfflineQueue]
   );
+
+  const flushOfflineQueue = useCallback(
+    async (
+      reason: 'online' | 'connect' | 'manual' | 'auto',
+      overrideConnection?: ScriptConnectionInfo
+    ) => {
+      if (isFlushingQueueRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      const snapshot = [...offlineQueueRef.current].sort(
+        (a, b) => a.createdAtMs - b.createdAtMs
+      );
+      if (snapshot.length === 0) return;
+
+      const activeConn = overrideConnection ?? connectionRef.current;
+      const needsWork = snapshot.some(
+        (item) => !item.syncedToFirestore || (Boolean(activeConn) && !item.syncedToSheet)
+      );
+      if (!needsWork) return;
+
+      isFlushingQueueRef.current = true;
+      setIsFlushingQueue(true);
+
+      let firestoreSyncedCount = 0;
+      let sheetSyncedCount = 0;
+      let firestoreNetworkDown = false;
+      let sheetNetworkDown = false;
+
+      try {
+        for (const item of snapshot) {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            break;
+          }
+          // Skip if deleted while flushing
+          if (!offlineQueueRef.current.some((q) => q.key === item.key)) {
+            continue;
+          }
+
+          let syncedToFirestore = item.syncedToFirestore;
+          let firestoreDocId = item.firestoreDocId;
+          let syncedToSheet = item.syncedToSheet;
+
+          if (!syncedToFirestore) {
+            const existingInMirror = recordsRef.current.find(
+              (r) => r.resi.trim().toUpperCase() === item.key
+            );
+            if (existingInMirror) {
+              syncedToFirestore = true;
+              firestoreDocId = existingInMirror.docId || firestoreDocId;
+              upsertOfflineQueueItem({
+                ...item,
+                syncedToFirestore: true,
+                firestoreDocId,
+              });
+            } else if (!firestoreNetworkDown) {
+              try {
+                const fsResult = await withTimeout(
+                  createScanInFirestore({
+                    resi: item.resi,
+                    dateIso: item.dateIso,
+                    rawDate: item.rawDate || formatDisplayDate(item.dateIso),
+                    ekspedisi:
+                      item.ekspedisi ||
+                      detectEkspedisi(item.resi, courierRulesRef.current),
+                  }),
+                  8000
+                );
+                syncedToFirestore = true;
+                if (fsResult.status === 'created') {
+                  firestoreDocId = fsResult.docId;
+                  firestoreSyncedCount += 1;
+                } else {
+                  firestoreDocId = fsResult.existing.docId || firestoreDocId;
+                }
+                upsertOfflineQueueItem({
+                  ...item,
+                  syncedToFirestore: true,
+                  firestoreDocId,
+                });
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (/already-exists/i.test(msg)) {
+                  syncedToFirestore = true;
+                  upsertOfflineQueueItem({
+                    ...item,
+                    syncedToFirestore: true,
+                    firestoreDocId,
+                  });
+                } else if (isLikelyNetworkError(err)) {
+                  firestoreNetworkDown = true;
+                } else {
+                  console.warn('Offline queue Firestore sync failed:', err);
+                }
+              }
+            }
+          }
+
+          if (
+            syncedToFirestore &&
+            !syncedToSheet &&
+            activeConn &&
+            !sheetNetworkDown
+          ) {
+            try {
+              const sheetRes = await withTimeout(
+                addScriptRow(
+                  activeConn.scriptUrl,
+                  item.rawDate || formatDisplayDate(item.dateIso),
+                  item.resi,
+                  item.ekspedisi ||
+                    detectEkspedisi(item.resi, courierRulesRef.current)
+                ),
+                10000
+              );
+              addKnownSheetResi(activeConn.scriptUrl, item.resi);
+              if (
+                sheetRes.status === 'saved' &&
+                sheetRes.record.rowNumber > 0 &&
+                firestoreDocId &&
+                isOwnerRef.current
+              ) {
+                await updateScanSheetRowInFirestore(
+                  firestoreDocId,
+                  sheetRes.record.rowNumber
+                ).catch(() => {});
+              }
+              syncedToSheet = true;
+              if (sheetRes.status === 'saved') {
+                sheetSyncedCount += 1;
+              }
+              upsertOfflineQueueItem({
+                ...item,
+                syncedToFirestore: true,
+                firestoreDocId,
+                syncedToSheet: true,
+              });
+            } catch (sheetErr) {
+              if (isLikelyNetworkError(sheetErr)) {
+                sheetNetworkDown = true;
+              } else {
+                console.warn('Offline queue Sheet sync failed:', sheetErr);
+              }
+            }
+          }
+        }
+
+        if (firestoreSyncedCount > 0 && sheetSyncedCount > 0) {
+          setSyncNotice({
+            tone: 'ok',
+            message: `${firestoreSyncedCount} resi offline masuk ke database & ${sheetSyncedCount} resi terkirim ke Google Sheets.`,
+          });
+        } else if (firestoreSyncedCount > 0) {
+          setSyncNotice({
+            tone: 'ok',
+            message: activeConn
+              ? `${firestoreSyncedCount} resi offline berhasil disinkronkan ke database.`
+              : `${firestoreSyncedCount} resi offline masuk ke database. Kaitkan link Google Sheets agar otomatis masuk ke Sheet.`,
+          });
+        } else if (sheetSyncedCount > 0) {
+          setSyncNotice({
+            tone: 'ok',
+            message: `${sheetSyncedCount} resi berhasil dikirim otomatis ke Google Sheets.`,
+          });
+        } else if (reason === 'manual' && (firestoreNetworkDown || sheetNetworkDown)) {
+          setSyncNotice({
+            tone: 'warn',
+            message: 'Koneksi belum stabil. Data tetap aman tersimpan di HP.',
+          });
+        }
+      } finally {
+        isFlushingQueueRef.current = false;
+        setIsFlushingQueue(false);
+      }
+    },
+    [upsertOfflineQueueItem]
+  );
+
+  // Track browser online/offline state and auto-flush queued scans when back online
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void flushOfflineQueue('online');
+      if (isOwnerRef.current && connectionRef.current) {
+        void syncWithSpreadsheet('auto');
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [flushOfflineQueue, syncWithSpreadsheet]);
+
+  // Periodically retry queued scans while online (e.g. when signal returns or link is ready)
+  useEffect(() => {
+    if (!isOnline || offlineQueue.length === 0) return;
+
+    const timerId = window.setTimeout(() => {
+      void flushOfflineQueue('auto');
+    }, 1200);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void flushOfflineQueue('auto');
+      }
+    }, 15_000);
+
+    const handleWake = () => {
+      if (document.visibilityState === 'visible') {
+        void flushOfflineQueue('auto');
+      }
+    };
+
+    window.addEventListener('focus', handleWake);
+    document.addEventListener('visibilitychange', handleWake);
+    return () => {
+      window.clearTimeout(timerId);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleWake);
+      document.removeEventListener('visibilitychange', handleWake);
+    };
+  }, [isOnline, offlineQueue.length, connection, flushOfflineQueue]);
 
   // Automatic Sheet -> Firestore deletion sync for verified owner
   useEffect(() => {
@@ -557,26 +900,32 @@ export default function App() {
 
   const handleRefreshAll = useCallback(() => {
     setRefreshTick((n) => n + 1);
+    void flushOfflineQueue('manual');
     if (connectionRef.current) {
       void syncWithSpreadsheet('manual');
     }
-  }, [syncWithSpreadsheet]);
+  }, [flushOfflineQueue, syncWithSpreadsheet]);
 
   const handleConnectedSheet = (
     info: ScriptConnectionInfo,
     initialData?: ScriptListResponse
   ) => {
     setConnection(info);
+    connectionRef.current = info;
     try {
       localStorage.setItem(STORAGE_CONNECTION_KEY, JSON.stringify(info));
     } catch {
       // Ignore storage error
     }
-    void syncWithSpreadsheet('connect', info, initialData);
+    void (async () => {
+      await syncWithSpreadsheet('connect', info, initialData);
+      await flushOfflineQueue('connect', info);
+    })();
   };
 
   const handleDisconnectSheet = () => {
     setConnection(null);
+    connectionRef.current = null;
     setSyncNotice(null);
     try {
       localStorage.removeItem(STORAGE_CONNECTION_KEY);
@@ -615,7 +964,7 @@ export default function App() {
         return;
       }
 
-      // Fast local duplicate check against live Firestore mirror
+      // Fast local duplicate check against live Firestore mirror and offline queue
       const existing = recordsRef.current.find(
         (r) => r.resi.trim().toUpperCase() === normalizedKey
       );
@@ -636,6 +985,28 @@ export default function App() {
         return;
       }
 
+      const existingQueued = offlineQueueRef.current.find(
+        (q) => q.key === normalizedKey
+      );
+      if (existingQueued) {
+        const exp =
+          (existingQueued.ekspedisi || '').trim() ||
+          detectEkspedisi(existingQueued.resi, courierRulesRef.current);
+        const expTag = exp ? ` · ${exp}` : '';
+        playToneFeedback('duplicate', soundEnabled);
+        setLastFeedback({
+          id: Date.now(),
+          kind: 'duplicate',
+          resi: existingQueued.resi,
+          message: 'Resi sudah tersimpan di HP!',
+          detail: existingQueued.syncedToFirestore
+            ? `Menunggu link Google Sheets${expTag}`
+            : `Menunggu internet untuk sinkron${expTag}`,
+          timestamp: timeLabel,
+        });
+        return;
+      }
+
       const scanDate = getTodayIso();
       const scanDateDmy = formatDisplayDate(scanDate);
       const detectedEkspedisi = detectEkspedisi(
@@ -646,10 +1017,52 @@ export default function App() {
       const scanId = Date.now() + Math.floor(Math.random() * 1000);
       latestScanIdRef.current = scanId;
 
-      inFlightCodesRef.current.add(normalizedKey);
+      const saveLocally = (
+        flags: {
+          syncedToFirestore: boolean;
+          firestoreDocId?: string;
+          syncedToSheet: boolean;
+        },
+        message: string,
+        detail: string
+      ) => {
+        upsertOfflineQueueItem({
+          key: normalizedKey,
+          resi: cleanResi,
+          dateIso: scanDate,
+          rawDate: scanDateDmy,
+          ekspedisi: detectedEkspedisi,
+          createdAtMs: scanId,
+          syncedToFirestore: flags.syncedToFirestore,
+          firestoreDocId: flags.firestoreDocId,
+          syncedToSheet: flags.syncedToSheet,
+        });
+        if (latestScanIdRef.current === scanId) {
+          setLastFeedback({
+            id: Date.now(),
+            kind: 'saved',
+            resi: cleanResi,
+            message,
+            detail,
+            timestamp: timeLabel,
+          });
+        }
+      };
 
       // Instant barcode-gun feedback: loud "TIT!" + green flash (does NOT wait for network!)
       playToneFeedback('saved', soundEnabled);
+
+      // If offline right now, immediately store inside the app queue
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        saveLocally(
+          { syncedToFirestore: false, syncedToSheet: false },
+          'Tersimpan di HP (offline)',
+          `Otomatis masuk database saat online · ${scanDateDmy}${ekspedisiTag}${formatTag}`
+        );
+        return;
+      }
+
+      inFlightCodesRef.current.add(normalizedKey);
       setLastFeedback({
         id: scanId,
         kind: 'saving',
@@ -664,14 +1077,27 @@ export default function App() {
       writeQueueRef.current = writeQueueRef.current
         .then(async () => {
           try {
-            const fsResult = await createScanInFirestore({
-              resi: cleanResi,
-              dateIso: scanDate,
-              rawDate: scanDateDmy,
-              ekspedisi: detectedEkspedisi,
-            });
+            if (typeof navigator !== 'undefined' && !navigator.onLine) {
+              saveLocally(
+                { syncedToFirestore: false, syncedToSheet: false },
+                'Tersimpan di HP (offline)',
+                `Otomatis masuk database saat online · ${scanDateDmy}${ekspedisiTag}${formatTag}`
+              );
+              return;
+            }
+
+            const fsResult = await withTimeout(
+              createScanInFirestore({
+                resi: cleanResi,
+                dateIso: scanDate,
+                rawDate: scanDateDmy,
+                ekspedisi: detectedEkspedisi,
+              }),
+              7000
+            );
 
             if (fsResult.status === 'duplicate') {
+              removeKeysFromOfflineQueue([cleanResi]);
               const expTag = fsResult.existing.ekspedisi
                 ? ` · ${fsResult.existing.ekspedisi}`
                 : '';
@@ -687,25 +1113,28 @@ export default function App() {
               return;
             }
 
-            if (latestScanIdRef.current === scanId) {
-              setLastFeedback({
-                id: Date.now(),
-                kind: 'saved',
-                resi: cleanResi,
-                message: 'Berhasil disimpan ke database aplikasi',
-                detail: `${scanDateDmy}${ekspedisiTag}${formatTag}`,
-                timestamp: timeLabel,
-              });
-            }
-
             // Optional background sync to connected Google Sheets /exec URL
             if (activeConnection) {
+              if (latestScanIdRef.current === scanId) {
+                setLastFeedback({
+                  id: Date.now(),
+                  kind: 'saved',
+                  resi: cleanResi,
+                  message: 'Berhasil disimpan ke database aplikasi',
+                  detail: `${scanDateDmy}${ekspedisiTag}${formatTag}`,
+                  timestamp: timeLabel,
+                });
+              }
+
               try {
-                const sheetRes = await addScriptRow(
-                  activeConnection.scriptUrl,
-                  scanDateDmy,
-                  cleanResi,
-                  detectedEkspedisi
+                const sheetRes = await withTimeout(
+                  addScriptRow(
+                    activeConnection.scriptUrl,
+                    scanDateDmy,
+                    cleanResi,
+                    detectedEkspedisi
+                  ),
+                  9000
                 );
                 addKnownSheetResi(activeConnection.scriptUrl, cleanResi);
                 if (
@@ -716,11 +1145,43 @@ export default function App() {
                   await updateScanSheetRowInFirestore(
                     fsResult.docId,
                     sheetRes.record.rowNumber
-                  );
+                  ).catch(() => {});
                 }
               } catch (sheetErr) {
-                console.warn('Google Sheets mirror sync skipped:', sheetErr);
+                console.warn('Google Sheets mirror sync queued:', sheetErr);
+                upsertOfflineQueueItem({
+                  key: normalizedKey,
+                  resi: cleanResi,
+                  dateIso: scanDate,
+                  rawDate: scanDateDmy,
+                  ekspedisi: detectedEkspedisi,
+                  createdAtMs: scanId,
+                  syncedToFirestore: true,
+                  firestoreDocId: fsResult.docId,
+                  syncedToSheet: false,
+                });
+                if (latestScanIdRef.current === scanId) {
+                  setLastFeedback({
+                    id: Date.now(),
+                    kind: 'saved',
+                    resi: cleanResi,
+                    message: 'Tersimpan di aplikasi (antre Sheet)',
+                    detail: `Akan dikirim ulang otomatis · ${scanDateDmy}${ekspedisiTag}${formatTag}`,
+                    timestamp: timeLabel,
+                  });
+                }
               }
+            } else {
+              // Sheet link not connected yet: persist to Firestore and queue for Sheet
+              saveLocally(
+                {
+                  syncedToFirestore: true,
+                  firestoreDocId: fsResult.docId,
+                  syncedToSheet: false,
+                },
+                'Tersimpan di aplikasi (belum masuk Sheet)',
+                `Otomatis masuk Sheet saat link dikaitkan · ${scanDateDmy}${ekspedisiTag}${formatTag}`
+              );
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -735,6 +1196,12 @@ export default function App() {
                 detail: `${scanDateDmy}${ekspedisiTag}`,
                 timestamp: timeLabel,
               });
+            } else if (isLikelyNetworkError(err)) {
+              saveLocally(
+                { syncedToFirestore: false, syncedToSheet: false },
+                'Tersimpan di HP (menunggu internet)',
+                `Otomatis masuk database saat online · ${scanDateDmy}${ekspedisiTag}${formatTag}`
+              );
             } else {
               playToneFeedback('error', soundEnabled);
               setLastFeedback({
@@ -754,7 +1221,7 @@ export default function App() {
           inFlightCodesRef.current.delete(normalizedKey);
         });
     },
-    [soundEnabled]
+    [removeKeysFromOfflineQueue, soundEnabled, upsertOfflineQueueItem]
   );
 
   const handleUpdateEkspedisi = useCallback(
@@ -839,6 +1306,24 @@ export default function App() {
     []
   );
 
+  const handleDeleteLocalQueued = useCallback(
+    (resi: string) => {
+      const clean = resi.trim();
+      if (!clean) return;
+      setConfirmDialog({
+        open: true,
+        title: 'Hapus antrean lokal di HP?',
+        description: `Resi "${clean}" belum terkirim ke database dan akan dihapus dari antrean HP ini.`,
+        confirmLabel: 'Hapus',
+        tone: 'danger',
+        onConfirm: async () => {
+          removeKeysFromOfflineQueue([clean]);
+        },
+      });
+    },
+    [removeKeysFromOfflineQueue]
+  );
+
   const handleRequestDelete = useCallback(
     (record: ScanRecord) => {
       if (!isOwner || !record.docId) return;
@@ -855,6 +1340,7 @@ export default function App() {
         onConfirm: async () => {
           try {
             await deleteScanInFirestore(record.docId!);
+            removeKeysFromOfflineQueue([record.resi]);
             if (connection) {
               removeKnownSheetResi(connection.scriptUrl, record.resi);
               await deleteFromSheetAndNotify(record.resi, record.sheetRowNumber);
@@ -867,7 +1353,7 @@ export default function App() {
         },
       });
     },
-    [connection, deleteFromSheetAndNotify, isOwner]
+    [connection, deleteFromSheetAndNotify, isOwner, removeKeysFromOfflineQueue]
   );
 
   const handleRequestBulkDelete = useCallback(
@@ -890,6 +1376,7 @@ export default function App() {
         onConfirm: async () => {
           try {
             await deleteScansBatchInFirestore(valid.map((r) => r.docId!));
+            removeKeysFromOfflineQueue(valid.map((r) => r.resi));
             if (connection) {
               removeKnownSheetResis(
                 connection.scriptUrl,
@@ -911,7 +1398,12 @@ export default function App() {
         },
       });
     },
-    [connection, deleteManyFromSheetAndNotify, isOwner]
+    [
+      connection,
+      deleteManyFromSheetAndNotify,
+      isOwner,
+      removeKeysFromOfflineQueue,
+    ]
   );
 
   const handleSubmitDeleteRequests = useCallback(
@@ -947,6 +1439,7 @@ export default function App() {
           (r) => r.docId === request.scanId
         );
         await approveDeleteRequest(request.scanId);
+        removeKeysFromOfflineQueue([request.resi]);
         if (connection) {
           removeKnownSheetResi(connection.scriptUrl, request.resi);
           await deleteFromSheetAndNotify(
@@ -960,7 +1453,7 @@ export default function App() {
         );
       }
     },
-    [connection, deleteFromSheetAndNotify, isOwner]
+    [connection, deleteFromSheetAndNotify, isOwner, removeKeysFromOfflineQueue]
   );
 
   const handleApproveBulkDelete = useCallback(
@@ -974,6 +1467,7 @@ export default function App() {
           }
         }
         await deleteScansBatchInFirestore(requests.map((r) => r.scanId));
+        removeKeysFromOfflineQueue(requests.map((r) => r.resi));
         if (connection) {
           removeKnownSheetResis(
             connection.scriptUrl,
@@ -992,7 +1486,12 @@ export default function App() {
         );
       }
     },
-    [connection, deleteManyFromSheetAndNotify, isOwner]
+    [
+      connection,
+      deleteManyFromSheetAndNotify,
+      isOwner,
+      removeKeysFromOfflineQueue,
+    ]
   );
 
   const handleRejectDelete = useCallback(
@@ -1128,6 +1627,68 @@ export default function App() {
 
       {/* Main content */}
       <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-20 lg:pb-10">
+        {(!isOnline || pendingFirestoreCount > 0 || pendingSheetCount > 0) && (
+          <div
+            role="status"
+            className={`mb-4 px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm ${
+              !isOnline || pendingFirestoreCount > 0
+                ? 'bg-amber-50/95 border-amber-200 text-amber-900'
+                : 'bg-sky-50/95 border-sky-200 text-sky-900'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {!isOnline ? (
+                <WifiOff className="w-4 h-4 shrink-0 text-amber-700" />
+              ) : (
+                <CloudUpload
+                  className={`w-4 h-4 shrink-0 ${
+                    pendingFirestoreCount > 0 ? 'text-amber-700' : 'text-sky-700'
+                  }`}
+                />
+              )}
+              <span className="font-medium leading-snug">
+                {!isOnline
+                  ? pendingFirestoreCount + pendingSheetCount > 0
+                    ? `Offline · ${pendingFirestoreCount + pendingSheetCount} resi tersimpan aman di HP dan akan masuk otomatis saat internet menyala.`
+                    : 'Mode offline · Hasil scan otomatis tersimpan di HP dulu dan akan masuk database saat internet menyala.'
+                  : pendingFirestoreCount > 0 && pendingSheetCount > 0
+                    ? `${pendingFirestoreCount} resi di HP & ${pendingSheetCount} menunggu link Google Sheets.`
+                    : pendingFirestoreCount > 0
+                      ? `${pendingFirestoreCount} resi tersimpan di HP siap disinkronkan ke database.`
+                      : connection
+                        ? `${pendingSheetCount} resi menunggu dikirim ke Google Sheets.`
+                        : `${pendingSheetCount} resi tersimpan di aplikasi. Kaitkan link Google Sheets agar otomatis masuk ke Sheet.`}
+              </span>
+            </div>
+            {isOnline && (
+              pendingFirestoreCount > 0 || (pendingSheetCount > 0 && connection) ? (
+                <button
+                  type="button"
+                  disabled={isFlushingQueue}
+                  onClick={() => void flushOfflineQueue('manual')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-current/20 font-semibold text-xs hover:bg-white/80 disabled:opacity-60 shrink-0"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isFlushingQueue ? 'animate-spin' : ''}`}
+                  />
+                  <span>{isFlushingQueue ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDesktopSection('sheet');
+                    setMobileTab('sheet');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-sky-300 font-semibold text-xs text-sky-900 hover:bg-sky-100/60 shrink-0"
+                >
+                  <span>Kaitkan Link</span>
+                </button>
+              )
+            )}
+          </div>
+        )}
+
         {/* Desktop view */}
         <div className="hidden lg:block">
           {desktopSection === 'sheet' ? (
@@ -1204,6 +1765,7 @@ export default function App() {
                   onApproveBulkDelete={handleApproveBulkDelete}
                   onRejectDelete={handleRejectDelete}
                   onRejectBulkDelete={handleRejectBulkDelete}
+                  onDeleteLocalQueued={handleDeleteLocalQueued}
                 />
               </div>
             </div>
@@ -1256,6 +1818,7 @@ export default function App() {
               onApproveBulkDelete={handleApproveBulkDelete}
               onRejectDelete={handleRejectDelete}
               onRejectBulkDelete={handleRejectBulkDelete}
+              onDeleteLocalQueued={handleDeleteLocalQueued}
             />
           )}
 

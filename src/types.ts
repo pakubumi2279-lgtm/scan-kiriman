@@ -15,6 +15,8 @@ export interface ScanRecord {
   ekspedisi?: string;
   /** Client epoch ms of Firestore createdAt timestamp (used to guard fresh scans during Sheet sync) */
   createdAtMs?: number;
+  /** Present when scan is waiting locally for internet ('offline') or Google Sheets link ('sheet') */
+  pendingSync?: 'offline' | 'sheet';
 }
 
 export interface CourierRule {

@@ -46,6 +46,7 @@ interface ScanHistoryProps {
   onApproveBulkDelete: (requests: DeleteRequest[]) => Promise<void>;
   onRejectDelete: (request: DeleteRequest) => Promise<void>;
   onRejectBulkDelete: (requests: DeleteRequest[]) => Promise<void>;
+  onDeleteLocalQueued?: (resi: string) => void;
 }
 
 export function ScanHistory({
@@ -70,6 +71,7 @@ export function ScanHistory({
   onApproveBulkDelete,
   onRejectDelete,
   onRejectBulkDelete,
+  onDeleteLocalQueued,
 }: ScanHistoryProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchAllDates, setSearchAllDates] = useState(false);
@@ -817,13 +819,14 @@ export function ScanHistory({
         {!loadError && filteredRecords.length > 0 && (
           <ul className="divide-y divide-slate-100">
             {filteredRecords.map((record) => {
-              const rowKey = `${record.rowNumber}-${record.resi}`;
+              const rowKey = `${record.pendingSync === 'offline' ? 'local' : record.rowNumber}-${record.resi}`;
+              const isLocalOnly = record.pendingSync === 'offline' && !record.docId;
               const isCopied = copiedKey === rowKey;
               const isPending = Boolean(
                 record.docId && pendingRequestIds.has(record.docId)
               );
               const isSelectable = Boolean(
-                record.docId && (isOwner || !isPending)
+                record.docId && !isLocalOnly && (isOwner || !isPending)
               );
               const isMarked = Boolean(
                 isSelectMode && record.docId && selectedDocIds.has(record.docId)
@@ -890,14 +893,16 @@ export function ScanHistory({
                       <span>{formatDisplayDate(record.dateIso)}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {record.sheetRowNumber
-                          ? `Baris ${record.sheetRowNumber}`
-                          : record.rowNumber > 0
-                            ? `#${record.rowNumber}`
-                            : 'Menyimpan...'}
+                        {isLocalOnly
+                          ? 'Lokal HP'
+                          : record.sheetRowNumber
+                            ? `Baris ${record.sheetRowNumber}`
+                            : record.rowNumber > 0
+                              ? `#${record.rowNumber}`
+                              : 'Menyimpan...'}
                       </span>
                       <span aria-hidden="true">·</span>
-                      {!isSelectMode && isOwner && editingRowKey === rowKey ? (
+                      {!isSelectMode && isOwner && !isLocalOnly && editingRowKey === rowKey ? (
                         <select
                           autoFocus
                           value={(record.ekspedisi || '').toUpperCase()}
@@ -917,7 +922,7 @@ export function ScanHistory({
                             </option>
                           ))}
                         </select>
-                      ) : !isSelectMode && isOwner ? (
+                      ) : !isSelectMode && isOwner && !isLocalOnly ? (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -960,6 +965,22 @@ export function ScanHistory({
                           </span>
                         </>
                       )}
+                      {record.pendingSync === 'offline' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-amber-700">
+                            Tersimpan di HP (menunggu internet)
+                          </span>
+                        </>
+                      )}
+                      {record.pendingSync === 'sheet' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-sky-700">
+                            Belum masuk Sheet
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -978,7 +999,17 @@ export function ScanHistory({
                           <Copy className="w-4 h-4" />
                         )}
                       </button>
-                      {isOwner ? (
+                      {isLocalOnly ? (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLocalQueued?.(record.resi)}
+                          aria-label={`Hapus resi lokal ${record.resi}`}
+                          title="Hapus dari antrean HP"
+                          className="min-h-[44px] min-w-[44px] rounded-xl text-slate-400 hover:text-red-700 hover:bg-red-50 flex items-center justify-center transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      ) : isOwner ? (
                         <button
                           type="button"
                           disabled={!record.docId && record.rowNumber <= 0}

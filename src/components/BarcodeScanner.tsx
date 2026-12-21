@@ -209,36 +209,132 @@ async function decodeFileWithZxing(
   }
 }
 
+async function canvasToJpegFile(
+  canvas: HTMLCanvasElement,
+  filename: string
+): Promise<File | null> {
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, 'image/jpeg', 0.92)
+  );
+  if (!blob) return null;
+  return new File([blob], filename, { type: 'image/jpeg' });
+}
+
+function drawRotatedCanvas(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  degrees: 90 | 180 | 270
+): HTMLCanvasElement | null {
+  const rotated = document.createElement('canvas');
+  if (degrees === 180) {
+    rotated.width = srcW;
+    rotated.height = srcH;
+  } else {
+    rotated.width = srcH;
+    rotated.height = srcW;
+  }
+  const ctx = rotated.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.translate(rotated.width / 2, rotated.height / 2);
+  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.drawImage(source, -srcW / 2, -srcH / 2, srcW, srcH);
+  return rotated;
+}
+
+async function detectNativeByMode(
+  native: NativeDetectorEntry,
+  source: ImageBitmapSource,
+  allowedNative: Set<string>
+): Promise<{ text: string; formatLabel?: string } | null> {
+  try {
+    const results = await native.detector.detect(source);
+    const match = results.find(
+      (r) =>
+        r.rawValue?.trim() &&
+        (!r.format || allowedNative.has(r.format.toLowerCase()))
+    );
+    if (match?.rawValue?.trim()) {
+      return {
+        text: match.rawValue.trim(),
+        formatLabel: match.format?.toUpperCase(),
+      };
+    }
+  } catch {
+    // Ignore single-orientation detector errors
+  }
+  return null;
+}
+
 async function decodeImageFileByMode(
   file: File,
   mode: ScanMode
 ): Promise<{ text: string; formatLabel?: string } | null> {
   const allowedNative = getAllowedNativeFormats(mode);
   const native = await createNativeDetector(mode);
-  if (native && typeof createImageBitmap === 'function') {
+  let bitmap: ImageBitmap | null = null;
+
+  if (typeof createImageBitmap === 'function') {
     try {
-      const bitmap = await createImageBitmap(file);
-      try {
-        const results = await native.detector.detect(bitmap);
-        const match = results.find(
-          (r) =>
-            r.rawValue?.trim() &&
-            (!r.format || allowedNative.has(r.format.toLowerCase()))
-        );
-        if (match?.rawValue?.trim()) {
-          return {
-            text: match.rawValue.trim(),
-            formatLabel: match.format?.toUpperCase(),
-          };
-        }
-      } finally {
-        bitmap.close();
-      }
+      bitmap = await createImageBitmap(file);
     } catch {
-      // Fall back to ZXing
+      bitmap = null;
     }
   }
-  return decodeFileWithZxing(file, mode);
+
+  try {
+    // 1. Try normal orientation (0°) with native detector first
+    if (native && bitmap) {
+      const hit = await detectNativeByMode(native, bitmap, allowedNative);
+      if (hit) return hit;
+    }
+
+    // 2. Try normal orientation (0°) with ZXing
+    try {
+      const decoded = await decodeFileWithZxing(file, mode);
+      if (decoded?.text) return decoded;
+    } catch {
+      // Continue to rotated retries for barcode mode
+    }
+
+    // 3. For barcode photos, retry 180° (upside-down), then 90° and 270° (vertical)
+    if (mode === 'barcode' && bitmap) {
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      const baseW = Math.max(1, Math.floor(bitmap.width * scale));
+      const baseH = Math.max(1, Math.floor(bitmap.height * scale));
+      const baseCanvas = document.createElement('canvas');
+      baseCanvas.width = baseW;
+      baseCanvas.height = baseH;
+      const baseCtx = baseCanvas.getContext('2d');
+      if (baseCtx) {
+        baseCtx.drawImage(bitmap, 0, 0, baseW, baseH);
+        const angles: Array<180 | 90 | 270> = [180, 90, 270];
+        for (const deg of angles) {
+          const rotCanvas = drawRotatedCanvas(baseCanvas, baseW, baseH, deg);
+          if (!rotCanvas) continue;
+          if (native) {
+            const hit = await detectNativeByMode(native, rotCanvas, allowedNative);
+            if (hit) return hit;
+          }
+          const rotFile = await canvasToJpegFile(rotCanvas, `frame-${deg}.jpg`);
+          if (rotFile) {
+            try {
+              const decoded = await decodeFileWithZxing(rotFile, mode);
+              if (decoded?.text) return decoded;
+            } catch {
+              // Keep trying remaining orientations
+            }
+          }
+        }
+      }
+    }
+
+    return null;
+  } finally {
+    bitmap?.close();
+  }
 }
 
 /**
@@ -697,22 +793,29 @@ export function BarcodeScanner({
 
               // 1. Hardware-accelerated native BarcodeDetector on cropped frame only
               if (native) {
-                try {
-                  const results = await native.detector.detect(canvas);
-                  const match = results.find(
-                    (r) =>
-                      r.rawValue?.trim() &&
-                      (!r.format || allowedNative.has(r.format.toLowerCase()))
+                const hit = await detectNativeByMode(native, canvas, allowedNative);
+                if (hit) {
+                  found = true;
+                  handleDecoded(hit.text, hit.formatLabel);
+                } else if (activeMode === 'barcode') {
+                  // Retry explicit 180° flip for upside-down horizontal shipping barcodes
+                  const rot180 = drawRotatedCanvas(
+                    canvas,
+                    canvas.width,
+                    canvas.height,
+                    180
                   );
-                  if (match?.rawValue?.trim()) {
-                    found = true;
-                    handleDecoded(
-                      match.rawValue,
-                      match.format?.toUpperCase()
+                  if (rot180) {
+                    const hit180 = await detectNativeByMode(
+                      native,
+                      rot180,
+                      allowedNative
                     );
+                    if (hit180) {
+                      found = true;
+                      handleDecoded(hit180.text, hit180.formatLabel);
+                    }
                   }
-                } catch {
-                  // Ignore single-frame detection errors
                 }
               }
 
@@ -729,20 +832,43 @@ export function BarcodeScanner({
 
               if (shouldRunZxingFallback) {
                 lastFallbackAttempt = now;
-                const blob = await new Promise<Blob | null>((resolve) =>
-                  canvas.toBlob(resolve, 'image/jpeg', 0.92)
-                );
-                if (blob && streamRef.current && scanModeRef.current === activeMode) {
-                  const file = new File([blob], 'frame.jpg', {
-                    type: 'image/jpeg',
-                  });
+                const file = await canvasToJpegFile(canvas, 'frame.jpg');
+                if (file && streamRef.current && scanModeRef.current === activeMode) {
+                  let zxingDecoded: { text: string; formatLabel?: string } | null = null;
                   try {
-                    const decoded = await decodeFileWithZxing(file, activeMode);
-                    if (decoded?.text && scanModeRef.current === activeMode) {
-                      handleDecoded(decoded.text, decoded.formatLabel);
-                    }
+                    zxingDecoded = await decodeFileWithZxing(file, activeMode);
                   } catch {
-                    // Cropped frame had no matching code for this mode
+                    // Cropped frame had no matching code in normal orientation
+                  }
+
+                  // html5-qrcode hardcodes TRY_HARDER=false, so explicitly retry 180° flip
+                  // when a horizontal barcode is upside-down
+                  if (
+                    !zxingDecoded?.text &&
+                    activeMode === 'barcode' &&
+                    streamRef.current &&
+                    scanModeRef.current === activeMode
+                  ) {
+                    const rot180 = drawRotatedCanvas(
+                      canvas,
+                      canvas.width,
+                      canvas.height,
+                      180
+                    );
+                    const rotFile = rot180
+                      ? await canvasToJpegFile(rot180, 'frame-180.jpg')
+                      : null;
+                    if (rotFile && streamRef.current && scanModeRef.current === activeMode) {
+                      try {
+                        zxingDecoded = await decodeFileWithZxing(rotFile, activeMode);
+                      } catch {
+                        // Also no readable barcode upside-down
+                      }
+                    }
+                  }
+
+                  if (zxingDecoded?.text && scanModeRef.current === activeMode) {
+                    handleDecoded(zxingDecoded.text, zxingDecoded.formatLabel);
                   }
                 }
               }
