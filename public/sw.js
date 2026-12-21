@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scan-resi-shell-v1';
+const CACHE_NAME = 'scan-resi-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -33,6 +33,12 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -40,7 +46,12 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   // Never intercept Firebase, Google Auth, Apps Script, or external API requests
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__/')) {
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/__/') ||
+    url.pathname === '/version.json' ||
+    url.pathname === '/sw.js'
+  ) {
     return;
   }
 

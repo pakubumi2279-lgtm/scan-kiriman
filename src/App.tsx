@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { Camera, CloudUpload, ClipboardList, Layers, LogIn, Palette, RefreshCw, ShieldCheck, WifiOff } from 'lucide-react';
+import { Camera, CloudUpload, ClipboardList, Layers, LogIn, Palette, RefreshCw, RotateCw, ShieldCheck, WifiOff } from 'lucide-react';
 import {
   ConfirmDialogState,
   CourierRule,
@@ -72,6 +72,11 @@ import {
   saveOfflineQueue,
   withTimeout,
 } from './lib/offlineQueue';
+import {
+  checkForAppUpdate,
+  reloadAppToLatest,
+  subscribeServiceWorkerUpdate,
+} from './lib/appUpdate';
 
 const STORAGE_CONNECTION_KEY = 'scan_resi_apps_script_v1';
 const STORAGE_SOUND_KEY = 'scan_resi_sound_enabled_v1';
@@ -241,6 +246,55 @@ export default function App() {
     typeof navigator === 'undefined' ? true : navigator.onLine
   );
   const [isFlushingQueue, setIsFlushingQueue] = useState(false);
+  const [hasAppUpdate, setHasAppUpdate] = useState(false);
+  const [isReloadingApp, setIsReloadingApp] = useState(false);
+
+  const handleReloadApp = useCallback(() => {
+    setIsReloadingApp(true);
+    void reloadAppToLatest();
+  }, []);
+
+  // Automatically check for new app deployments / service worker updates
+  useEffect(() => {
+    let active = true;
+    const runCheck = () => {
+      void checkForAppUpdate().then((found) => {
+        if (active && found) {
+          setHasAppUpdate(true);
+        }
+      });
+    };
+
+    const unsubSw = subscribeServiceWorkerUpdate(() => {
+      if (active) setHasAppUpdate(true);
+    });
+
+    const initialTimer = window.setTimeout(runCheck, 2500);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        runCheck();
+      }
+    }, 60_000);
+
+    const handleWake = () => {
+      if (document.visibilityState === 'visible') {
+        runCheck();
+      }
+    };
+
+    window.addEventListener('focus', handleWake);
+    window.addEventListener('online', runCheck);
+    document.addEventListener('visibilitychange', handleWake);
+    return () => {
+      active = false;
+      unsubSw();
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleWake);
+      window.removeEventListener('online', runCheck);
+      document.removeEventListener('visibilitychange', handleWake);
+    };
+  }, []);
 
   // Refs for instant, non-blocking barcode-gun workflow & safe two-way sync
   const inFlightCodesRef = useRef<Set<string>>(new Set());
@@ -1584,6 +1638,36 @@ export default function App() {
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              disabled={isReloadingApp}
+              onClick={handleReloadApp}
+              aria-label={
+                hasAppUpdate
+                  ? 'Pembaruan tersedia, reload aplikasi sekarang'
+                  : 'Reload aplikasi ke versi terbaru'
+              }
+              title={
+                hasAppUpdate
+                  ? 'Pembaruan tersedia! Ketuk untuk reload'
+                  : 'Reload aplikasi'
+              }
+              className={`relative min-h-[34px] min-w-[34px] px-2 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-60 ${
+                hasAppUpdate
+                  ? 'bg-teal-50 text-teal-800 hover:bg-teal-100 ring-1 ring-teal-300'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <RotateCw
+                className={`w-4 h-4 ${isReloadingApp ? 'animate-spin' : ''}`}
+              />
+              {hasAppUpdate && !isReloadingApp && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-teal-600 ring-2 ring-white"
+                />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setIsThemeModalOpen(true)}
               aria-label="Ubah warna dan background"
               title="Ubah warna & background"
@@ -1631,6 +1715,32 @@ export default function App() {
 
       {/* Main content */}
       <main className="relative z-10 flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-20 lg:pb-10">
+        {hasAppUpdate && (
+          <div
+            role="alert"
+            className="mb-4 px-3.5 py-3 rounded-xl border border-teal-300 bg-teal-50/95 text-teal-950 flex flex-wrap items-center justify-between gap-2.5 text-xs sm:text-sm"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <RotateCw className="w-4 h-4 shrink-0 text-teal-700 mt-0.5" />
+              <span className="leading-snug">
+                <strong className="font-bold">Pembaruan sistem tersedia.</strong>{' '}
+                Silakan reload terlebih dahulu agar memakai versi terbaru — data scan tetap aman.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isReloadingApp}
+              onClick={handleReloadApp}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-semibold text-xs disabled:opacity-60 shrink-0 transition-colors"
+            >
+              <RotateCw
+                className={`w-3.5 h-3.5 ${isReloadingApp ? 'animate-spin' : ''}`}
+              />
+              <span>{isReloadingApp ? 'Memuat ulang...' : 'Reload Sekarang'}</span>
+            </button>
+          </div>
+        )}
+
         {(!isOnline || pendingFirestoreCount > 0 || pendingSheetCount > 0) && (
           <div
             role="status"
