@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
+  ChevronDown,
+  ChevronUp,
+  CloudUpload,
   Copy,
   Check,
   CheckSquare,
@@ -11,10 +14,12 @@ import {
   Trash2,
   AlertCircle,
   Truck,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { CourierRule, DeleteRequest, ScanRecord } from '../types';
 import { getAllEkspedisiNames } from '../lib/courier';
+import { OfflineScanItem } from '../lib/offlineQueue';
 import {
   buildCsvDownload,
   formatDisplayDate,
@@ -47,6 +52,12 @@ interface ScanHistoryProps {
   onRejectDelete: (request: DeleteRequest) => Promise<void>;
   onRejectBulkDelete: (requests: DeleteRequest[]) => Promise<void>;
   onDeleteLocalQueued?: (resi: string) => void;
+  pendingItems?: OfflineScanItem[];
+  isOnline?: boolean;
+  isFlushingQueue?: boolean;
+  hasSheetConnection?: boolean;
+  onFlushQueue?: () => void;
+  onOpenSheetSetup?: () => void;
 }
 
 export function ScanHistory({
@@ -72,6 +83,12 @@ export function ScanHistory({
   onRejectDelete,
   onRejectBulkDelete,
   onDeleteLocalQueued,
+  pendingItems = [],
+  isOnline = true,
+  isFlushingQueue = false,
+  hasSheetConnection = false,
+  onFlushQueue,
+  onOpenSheetSetup,
 }: ScanHistoryProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchAllDates, setSearchAllDates] = useState(false);
@@ -85,6 +102,23 @@ export function ScanHistory({
     new Set()
   );
   const [isBulkRequestBusy, setIsBulkRequestBusy] = useState(false);
+  const [isPendingExpanded, setIsPendingExpanded] = useState(true);
+
+  const sortedPendingItems = useMemo(
+    () => [...pendingItems].sort((a, b) => b.createdAtMs - a.createdAtMs),
+    [pendingItems]
+  );
+  const pendingOfflineCount = useMemo(
+    () => sortedPendingItems.filter((item) => !item.syncedToFirestore).length,
+    [sortedPendingItems]
+  );
+  const pendingSheetOnlyCount = useMemo(
+    () =>
+      sortedPendingItems.filter(
+        (item) => item.syncedToFirestore && !item.syncedToSheet
+      ).length,
+    [sortedPendingItems]
+  );
 
   const pendingRequestIds = useMemo(
     () => new Set(deleteRequests.map((req) => req.scanId)),
@@ -342,6 +376,12 @@ export function ScanHistory({
               {searchAllDates || selectedEkspedisi
                 ? `Menampilkan ${filteredRecords.length} dari ${dateScopedRecords.length} resi`
                 : `${formatDisplayDate(selectedDate)} · ${selectedDateCount} resi tersimpan`}
+              {sortedPendingItems.length > 0 && (
+                <span className="font-semibold text-amber-700">
+                  {' '}
+                  · {sortedPendingItems.length} pending
+                </span>
+              )}
             </p>
             {(ekspedisiSummary.list.length > 0 || ekspedisiSummary.blankCount > 0) && (
               <p className="text-xs mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1">
@@ -551,6 +591,178 @@ export function ScanHistory({
           </div>
         </div>
       </div>
+
+      {/* Dedicated pending scan history (auto-hidden when all synced) */}
+      {sortedPendingItems.length > 0 && (
+        <section
+          aria-label="Riwayat scan pending"
+          className={`mx-4 mt-4 rounded-xl border p-3.5 space-y-2.5 ${
+            pendingOfflineCount > 0 || !isOnline
+              ? 'border-amber-300 bg-amber-50/90'
+              : 'border-sky-300 bg-sky-50/90'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setIsPendingExpanded((prev) => !prev)}
+              className="flex items-start gap-2 text-left min-w-0 flex-1"
+            >
+              {pendingOfflineCount > 0 || !isOnline ? (
+                <WifiOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              ) : (
+                <CloudUpload className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <p
+                  className={`text-xs font-bold tabular-nums flex items-center gap-1 ${
+                    pendingOfflineCount > 0 || !isOnline
+                      ? 'text-amber-950'
+                      : 'text-sky-950'
+                  }`}
+                >
+                  <span>Riwayat pending ({sortedPendingItems.length})</span>
+                  {isPendingExpanded ? (
+                    <ChevronUp className="w-3.5 h-3.5 opacity-70" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                  )}
+                </p>
+                <p
+                  className={`text-[11px] mt-0.5 leading-snug tabular-nums ${
+                    pendingOfflineCount > 0 || !isOnline
+                      ? 'text-amber-900'
+                      : 'text-sky-900'
+                  }`}
+                >
+                  {pendingOfflineCount > 0 && pendingSheetOnlyCount > 0
+                    ? `${pendingOfflineCount} menunggu internet · ${pendingSheetOnlyCount} menunggu link/kirim Sheet`
+                    : pendingOfflineCount > 0
+                      ? `${pendingOfflineCount} menunggu internet — otomatis hilang & masuk database saat online`
+                      : hasSheetConnection
+                        ? `${pendingSheetOnlyCount} menunggu terkirim ke Google Sheets`
+                        : `${pendingSheetOnlyCount} menunggu link Google Sheets dikaitkan`}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isOnline &&
+              (pendingOfflineCount > 0 ||
+                (pendingSheetOnlyCount > 0 && hasSheetConnection)) &&
+              onFlushQueue ? (
+                <button
+                  type="button"
+                  disabled={isFlushingQueue}
+                  onClick={onFlushQueue}
+                  className="min-h-[34px] px-3 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isFlushingQueue ? 'animate-spin' : ''}`}
+                  />
+                  <span>{isFlushingQueue ? 'Mengirim...' : 'Sinkronkan'}</span>
+                </button>
+              ) : null}
+              {isOnline &&
+              pendingOfflineCount === 0 &&
+              pendingSheetOnlyCount > 0 &&
+              !hasSheetConnection &&
+              onOpenSheetSetup ? (
+                <button
+                  type="button"
+                  onClick={onOpenSheetSetup}
+                  className="min-h-[34px] px-3 rounded-lg bg-white border border-sky-300 hover:bg-sky-100/70 text-sky-950 text-xs font-semibold"
+                >
+                  Kaitkan Link
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {isPendingExpanded && (
+            <ul
+              className={`max-h-72 overflow-y-auto divide-y pr-1 ${
+                pendingOfflineCount > 0 || !isOnline
+                  ? 'divide-amber-200/80'
+                  : 'divide-sky-200/80'
+              }`}
+            >
+              {sortedPendingItems.map((item) => {
+                const isOfflinePending = !item.syncedToFirestore;
+                const copyKey = `pending-${item.key}`;
+                const isCopied = copiedKey === copyKey;
+                return (
+                  <li
+                    key={item.key}
+                    className="py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`text-xs font-mono font-semibold break-all ${
+                          isOfflinePending ? 'text-amber-950' : 'text-sky-950'
+                        }`}
+                      >
+                        {item.resi}
+                      </p>
+                      <p
+                        className={`text-[11px] mt-0.5 tabular-nums flex flex-wrap items-center gap-x-1 ${
+                          isOfflinePending ? 'text-amber-900' : 'text-sky-900'
+                        }`}
+                      >
+                        <span>
+                          {item.rawDate || formatDisplayDate(item.dateIso)}
+                        </span>
+                        {item.ekspedisi && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold">
+                              {item.ekspedisi}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium">
+                          {isOfflinePending
+                            ? 'Menunggu internet'
+                            : hasSheetConnection
+                              ? 'Menunggu kirim Sheet'
+                              : 'Link belum dikaitkan'}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(item.resi, copyKey)}
+                        aria-label={`Salin resi pending ${item.resi}`}
+                        title="Salin resi"
+                        className="min-h-[36px] min-w-[36px] rounded-lg text-slate-600 hover:bg-white/70 flex items-center justify-center transition-colors"
+                      >
+                        {isCopied ? (
+                          <Check className="w-3.5 h-3.5 text-teal-700" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {isOfflinePending && onDeleteLocalQueued && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLocalQueued(item.resi)}
+                          aria-label={`Hapus resi pending ${item.resi}`}
+                          title="Hapus dari antrean HP"
+                          className="min-h-[36px] min-w-[36px] rounded-lg text-slate-500 hover:text-red-700 hover:bg-red-50 flex items-center justify-center transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       {/* Owner approval queue for employee delete requests */}
       {isOwner && deleteRequests.length > 0 && (

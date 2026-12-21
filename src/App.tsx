@@ -1558,11 +1558,15 @@ export default function App() {
               }`}
             >
               Scan &amp; Riwayat
-              {isOwner && deleteRequests.length > 0 && (
+              {pendingFirestoreCount + pendingSheetCount > 0 ? (
+                <span className="ml-1.5 text-amber-700 font-bold tabular-nums">
+                  ({pendingFirestoreCount + pendingSheetCount} pending)
+                </span>
+              ) : isOwner && deleteRequests.length > 0 ? (
                 <span className="ml-1.5 text-amber-700 font-bold tabular-nums">
                   ({deleteRequests.length})
                 </span>
-              )}
+              ) : null}
             </button>
             <button
               type="button"
@@ -1660,32 +1664,55 @@ export default function App() {
                         : `${pendingSheetCount} resi tersimpan di aplikasi. Kaitkan link Google Sheets agar otomatis masuk ke Sheet.`}
               </span>
             </div>
-            {isOnline && (
-              pendingFirestoreCount > 0 || (pendingSheetCount > 0 && connection) ? (
-                <button
-                  type="button"
-                  disabled={isFlushingQueue}
-                  onClick={() => void flushOfflineQueue('manual')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-current/20 font-semibold text-xs hover:bg-white/80 disabled:opacity-60 shrink-0"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${isFlushingQueue ? 'animate-spin' : ''}`}
-                  />
-                  <span>{isFlushingQueue ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDesktopSection('sheet');
-                    setMobileTab('sheet');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-sky-300 font-semibold text-xs text-sky-900 hover:bg-sky-100/60 shrink-0"
-                >
-                  <span>Kaitkan Link</span>
-                </button>
-              )
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {pendingFirestoreCount + pendingSheetCount > 0 &&
+                (mobileTab !== 'riwayat' || desktopSection !== 'workspace') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopSection('workspace');
+                      setMobileTab('riwayat');
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border font-semibold text-xs hover:bg-white/80 shrink-0 ${
+                      desktopSection === 'workspace' && mobileTab !== 'riwayat'
+                        ? 'lg:hidden'
+                        : ''
+                    } ${
+                      !isOnline || pendingFirestoreCount > 0
+                        ? 'border-amber-300 text-amber-900'
+                        : 'border-sky-300 text-sky-900'
+                    }`}
+                  >
+                    <span>Lihat Pending</span>
+                  </button>
+                )}
+              {isOnline && (
+                pendingFirestoreCount > 0 || (pendingSheetCount > 0 && connection) ? (
+                  <button
+                    type="button"
+                    disabled={isFlushingQueue}
+                    onClick={() => void flushOfflineQueue('manual')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-current/20 font-semibold text-xs hover:bg-white/80 disabled:opacity-60 shrink-0"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isFlushingQueue ? 'animate-spin' : ''}`}
+                    />
+                    <span>{isFlushingQueue ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
+                  </button>
+                ) : pendingSheetCount > 0 && !connection ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopSection('sheet');
+                      setMobileTab('sheet');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-sky-300 font-semibold text-xs text-sky-900 hover:bg-sky-100/60 shrink-0"
+                  >
+                    <span>Kaitkan Link</span>
+                  </button>
+                ) : null
+              )}
+            </div>
           </div>
         )}
 
@@ -1766,6 +1793,15 @@ export default function App() {
                   onRejectDelete={handleRejectDelete}
                   onRejectBulkDelete={handleRejectBulkDelete}
                   onDeleteLocalQueued={handleDeleteLocalQueued}
+                  pendingItems={offlineQueue}
+                  isOnline={isOnline}
+                  isFlushingQueue={isFlushingQueue}
+                  hasSheetConnection={Boolean(connection)}
+                  onFlushQueue={() => void flushOfflineQueue('manual')}
+                  onOpenSheetSetup={() => {
+                    setDesktopSection('sheet');
+                    setMobileTab('sheet');
+                  }}
                 />
               </div>
             </div>
@@ -1819,6 +1855,15 @@ export default function App() {
               onRejectDelete={handleRejectDelete}
               onRejectBulkDelete={handleRejectBulkDelete}
               onDeleteLocalQueued={handleDeleteLocalQueued}
+              pendingItems={offlineQueue}
+              isOnline={isOnline}
+              isFlushingQueue={isFlushingQueue}
+              hasSheetConnection={Boolean(connection)}
+              onFlushQueue={() => void flushOfflineQueue('manual')}
+              onOpenSheetSetup={() => {
+                setDesktopSection('sheet');
+                setMobileTab('sheet');
+              }}
             />
           )}
 
@@ -1888,9 +1933,16 @@ export default function App() {
             />
             <span className="text-[11px] font-semibold leading-none tabular-nums">
               Riwayat
-              {isOwner && deleteRequests.length > 0
-                ? ` (${deleteRequests.length})`
-                : ''}
+              {pendingFirestoreCount + pendingSheetCount > 0 ? (
+                <span className="text-amber-700 font-bold">
+                  {' '}
+                  ({pendingFirestoreCount + pendingSheetCount})
+                </span>
+              ) : isOwner && deleteRequests.length > 0 ? (
+                ` (${deleteRequests.length})`
+              ) : (
+                ''
+              )}
             </span>
           </button>
 
