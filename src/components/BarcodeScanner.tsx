@@ -14,16 +14,29 @@ import {
   Send,
   ImagePlus,
   ZoomIn,
+  ScanBarcode,
+  QrCode,
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { ScanFeedback } from '../types';
 import { formatDisplayDate, unlockAudio } from '../lib/dateAndAudio';
 
 const FILE_READER_ELEMENT_ID = 'qr-file-scan-helper';
+const STORAGE_SCAN_MODE_KEY = 'scan_resi_scan_mode_v1';
 
-// Universal list: all 17 barcode & 2D formats supported by html5-qrcode
-const UNIVERSAL_FORMATS: Html5QrcodeSupportedFormats[] = [
-  Html5QrcodeSupportedFormats.QR_CODE,
+type ScanMode = 'barcode' | 'qr';
+
+function readStoredScanMode(): ScanMode {
+  try {
+    const raw = localStorage.getItem(STORAGE_SCAN_MODE_KEY);
+    return raw === 'qr' ? 'qr' : 'barcode';
+  } catch {
+    return 'barcode';
+  }
+}
+
+// 1D linear barcode (+ stacked PDF417 shipping labels) formats for "Scan Barcode" mode
+const BARCODE_ZXING_FORMATS: Html5QrcodeSupportedFormats[] = [
   Html5QrcodeSupportedFormats.CODE_128,
   Html5QrcodeSupportedFormats.CODE_39,
   Html5QrcodeSupportedFormats.CODE_93,
@@ -34,13 +47,45 @@ const UNIVERSAL_FORMATS: Html5QrcodeSupportedFormats[] = [
   Html5QrcodeSupportedFormats.UPC_E,
   Html5QrcodeSupportedFormats.UPC_EAN_EXTENSION,
   Html5QrcodeSupportedFormats.ITF,
-  Html5QrcodeSupportedFormats.DATA_MATRIX,
   Html5QrcodeSupportedFormats.PDF_417,
-  Html5QrcodeSupportedFormats.AZTEC,
-  Html5QrcodeSupportedFormats.MAXICODE,
   Html5QrcodeSupportedFormats.RSS_14,
   Html5QrcodeSupportedFormats.RSS_EXPANDED,
 ];
+
+// 2D QR / square matrix formats for "Scan QR" mode
+const QR_ZXING_FORMATS: Html5QrcodeSupportedFormats[] = [
+  Html5QrcodeSupportedFormats.QR_CODE,
+  Html5QrcodeSupportedFormats.DATA_MATRIX,
+  Html5QrcodeSupportedFormats.AZTEC,
+  Html5QrcodeSupportedFormats.MAXICODE,
+];
+
+const BARCODE_NATIVE_FORMATS = new Set<string>([
+  'code_128',
+  'code_39',
+  'code_93',
+  'codabar',
+  'ean_13',
+  'ean_8',
+  'upc_a',
+  'upc_e',
+  'itf',
+  'pdf417',
+]);
+
+const QR_NATIVE_FORMATS = new Set<string>([
+  'qr_code',
+  'data_matrix',
+  'aztec',
+]);
+
+function getAllowedNativeFormats(mode: ScanMode): Set<string> {
+  return mode === 'qr' ? QR_NATIVE_FORMATS : BARCODE_NATIVE_FORMATS;
+}
+
+function getZxingFormats(mode: ScanMode): Html5QrcodeSupportedFormats[] {
+  return mode === 'qr' ? QR_ZXING_FORMATS : BARCODE_ZXING_FORMATS;
+}
 
 interface BarcodeDetectorLike {
   detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue: string; format?: string }>>;
@@ -84,37 +129,48 @@ function pickPrimaryAndroidRearCamera(devices: CameraOption[]): CameraOption | n
   return devices[0];
 }
 
-async function createNativeDetector(): Promise<{
+interface NativeDetectorEntry {
   detector: BarcodeDetectorLike;
-  supportsCommon1D: boolean;
-} | null> {
+  hasFastSupport: boolean;
+}
+
+async function createNativeDetector(mode: ScanMode): Promise<NativeDetectorEntry | null> {
   try {
     const win = window as unknown as { BarcodeDetector?: BarcodeDetectorCtor };
     if (!win.BarcodeDetector) return null;
 
-    let formats: string[] = [];
+    const allowed = getAllowedNativeFormats(mode);
+    let supported: string[] = [];
     if (win.BarcodeDetector.getSupportedFormats) {
-      formats = await win.BarcodeDetector.getSupportedFormats();
+      supported = await win.BarcodeDetector.getSupportedFormats();
     }
-    const detector = new win.BarcodeDetector(
-      formats.length > 0 ? { formats } : undefined
-    );
-    const supportsCommon1D =
-      formats.length > 0 &&
-      formats.includes('code_128') &&
-      formats.includes('ean_13') &&
-      formats.includes('qr_code');
-    return { detector, supportsCommon1D };
+
+    const filtered =
+      supported.length > 0
+        ? supported.filter((f) => allowed.has(f.toLowerCase()))
+        : Array.from(allowed);
+
+    if (supported.length > 0 && filtered.length === 0) {
+      return null;
+    }
+
+    const detector = new win.BarcodeDetector({ formats: filtered });
+    const hasFastSupport =
+      mode === 'qr'
+        ? filtered.includes('qr_code')
+        : filtered.includes('code_128') && filtered.includes('ean_13');
+    return { detector, hasFastSupport };
   } catch {
     return null;
   }
 }
 
 async function decodeFileWithZxing(
-  file: File
+  file: File,
+  mode: ScanMode
 ): Promise<{ text: string; formatLabel?: string } | null> {
   const helper = new Html5Qrcode(FILE_READER_ELEMENT_ID, {
-    formatsToSupport: UNIVERSAL_FORMATS,
+    formatsToSupport: getZxingFormats(mode),
     verbose: false,
   });
   try {
@@ -135,19 +191,26 @@ async function decodeFileWithZxing(
   }
 }
 
-async function decodeImageFileUniversal(
-  file: File
+async function decodeImageFileByMode(
+  file: File,
+  mode: ScanMode
 ): Promise<{ text: string; formatLabel?: string } | null> {
-  const native = await createNativeDetector();
+  const allowedNative = getAllowedNativeFormats(mode);
+  const native = await createNativeDetector(mode);
   if (native && typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file);
       try {
         const results = await native.detector.detect(bitmap);
-        if (results.length > 0 && results[0].rawValue?.trim()) {
+        const match = results.find(
+          (r) =>
+            r.rawValue?.trim() &&
+            (!r.format || allowedNative.has(r.format.toLowerCase()))
+        );
+        if (match?.rawValue?.trim()) {
           return {
-            text: results[0].rawValue.trim(),
-            formatLabel: results[0].format?.toUpperCase(),
+            text: match.rawValue.trim(),
+            formatLabel: match.format?.toUpperCase(),
           };
         }
       } finally {
@@ -157,7 +220,53 @@ async function decodeImageFileUniversal(
       // Fall back to ZXing
     }
   }
-  return decodeFileWithZxing(file);
+  return decodeFileWithZxing(file, mode);
+}
+
+/**
+ * Maps the visible aiming frame element onto exact source pixels inside the raw
+ * video feed accounting for CSS object-cover scaling and centering.
+ * Only pixels inside this rectangle are ever sent to BarcodeDetector or ZXing.
+ */
+function getFrameCropRectInVideo(
+  video: HTMLVideoElement,
+  frameEl: HTMLElement
+): { sx: number; sy: number; sw: number; sh: number } | null {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (vw <= 0 || vh <= 0) return null;
+
+  const videoRect = video.getBoundingClientRect();
+  const frameRect = frameEl.getBoundingClientRect();
+  if (
+    videoRect.width <= 0 ||
+    videoRect.height <= 0 ||
+    frameRect.width <= 0 ||
+    frameRect.height <= 0
+  ) {
+    return null;
+  }
+
+  // Match CSS object-cover scaling
+  const scale = Math.max(videoRect.width / vw, videoRect.height / vh);
+  const renderedW = vw * scale;
+  const renderedH = vh * scale;
+  const offsetX = (videoRect.width - renderedW) / 2;
+  const offsetY = (videoRect.height - renderedH) / 2;
+
+  const fx = frameRect.left - videoRect.left;
+  const fy = frameRect.top - videoRect.top;
+
+  const sx = Math.max(0, Math.floor((fx - offsetX) / scale));
+  const sy = Math.max(0, Math.floor((fy - offsetY) / scale));
+  const sRight = Math.min(vw, Math.ceil((fx + frameRect.width - offsetX) / scale));
+  const sBottom = Math.min(vh, Math.ceil((fy + frameRect.height - offsetY) / scale));
+
+  const sw = sRight - sx;
+  const sh = sBottom - sy;
+  if (sw < 16 || sh < 16) return null;
+
+  return { sx, sy, sw, sh };
 }
 
 function canvasLooksPureBlack(video: HTMLVideoElement, canvas: HTMLCanvasElement): boolean {
@@ -206,18 +315,27 @@ export function BarcodeScanner({
   isActiveView,
 }: BarcodeScannerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scanLoopTimerRef = useRef<number | null>(null);
   const blackCheckTimerRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const luminanceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const nativeDetectorsRef = useRef<{
+    barcode?: NativeDetectorEntry | null;
+    qr?: NativeDetectorEntry | null;
+  }>({});
   const isMountedRef = useRef(true);
   const isScanningFrameRef = useRef(false);
   const isHandlingCodeRef = useRef(false);
   const lastScanRef = useRef<{ code: string; time: number }>({ code: '', time: 0 });
   const onResiDetectedRef = useRef(onResiDetected);
   onResiDetectedRef.current = onResiDetected;
+
+  const [scanMode, setScanMode] = useState<ScanMode>(() => readStoredScanMode());
+  const scanModeRef = useRef<ScanMode>(scanMode);
+  scanModeRef.current = scanMode;
 
   const [isCameraRunning, setIsCameraRunning] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
@@ -355,10 +473,29 @@ export function BarcodeScanner({
     }, 350);
   }, []);
 
+  const handleSelectScanMode = useCallback((nextMode: ScanMode) => {
+    setScanMode(nextMode);
+    scanModeRef.current = nextMode;
+    lastScanRef.current = { code: '', time: 0 };
+    setCameraError(null);
+    try {
+      localStorage.setItem(STORAGE_SCAN_MODE_KEY, nextMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const startDecodeLoop = useCallback(async () => {
     stopScanLoops();
 
-    const native = await createNativeDetector();
+    // Warm up native detectors for both modes so switching modes is instantaneous
+    if (nativeDetectorsRef.current.barcode === undefined) {
+      nativeDetectorsRef.current.barcode = await createNativeDetector('barcode');
+    }
+    if (nativeDetectorsRef.current.qr === undefined) {
+      nativeDetectorsRef.current.qr = await createNativeDetector('qr');
+    }
+
     if (!canvasRef.current) {
       canvasRef.current = document.createElement('canvas');
     }
@@ -388,7 +525,8 @@ export function BarcodeScanner({
     const tick = async () => {
       if (!isMountedRef.current || !streamRef.current) return;
       const video = videoRef.current;
-      if (!video || video.readyState < 2 || video.videoWidth === 0) {
+      const frameEl = frameRef.current;
+      if (!video || !frameEl || video.readyState < 2 || video.videoWidth === 0) {
         scanLoopTimerRef.current = window.setTimeout(() => {
           void tick();
         }, 120);
@@ -399,58 +537,82 @@ export function BarcodeScanner({
         void video.play().catch(() => {});
       }
 
+      const activeMode = scanModeRef.current;
+      const native = nativeDetectorsRef.current[activeMode] ?? null;
+      const allowedNative = getAllowedNativeFormats(activeMode);
+
       if (!isScanningFrameRef.current) {
         isScanningFrameRef.current = true;
         try {
-          let found = false;
+          // STRICT FRAME-ONLY CROP: never send pixels outside the active frame to any decoder!
+          const crop = getFrameCropRectInVideo(video, frameEl);
+          const canvas = canvasRef.current;
+          if (crop && canvas) {
+            const maxDim = 1280;
+            const scale = Math.min(1, maxDim / Math.max(crop.sw, crop.sh));
+            canvas.width = Math.max(1, Math.floor(crop.sw * scale));
+            canvas.height = Math.max(1, Math.floor(crop.sh * scale));
+            const ctx = canvas.getContext('2d');
 
-          // 1. Hardware-accelerated Android Chrome native BarcodeDetector (ultra-fast)
-          if (native) {
-            try {
-              const results = await native.detector.detect(video);
-              if (results.length > 0 && results[0].rawValue?.trim()) {
-                found = true;
-                handleDecoded(
-                  results[0].rawValue,
-                  results[0].format?.toUpperCase()
-                );
+            if (ctx) {
+              ctx.drawImage(
+                video,
+                crop.sx,
+                crop.sy,
+                crop.sw,
+                crop.sh,
+                0,
+                0,
+                canvas.width,
+                canvas.height
+              );
+
+              let found = false;
+
+              // 1. Hardware-accelerated native BarcodeDetector on cropped frame only
+              if (native) {
+                try {
+                  const results = await native.detector.detect(canvas);
+                  const match = results.find(
+                    (r) =>
+                      r.rawValue?.trim() &&
+                      (!r.format || allowedNative.has(r.format.toLowerCase()))
+                  );
+                  if (match?.rawValue?.trim()) {
+                    found = true;
+                    handleDecoded(
+                      match.rawValue,
+                      match.format?.toUpperCase()
+                    );
+                  }
+                } catch {
+                  // Ignore single-frame detection errors
+                }
               }
-            } catch {
-              // Ignore single-frame detection errors
-            }
-          }
 
-          // 2. Universal ZXing fallback (runs faster without native 1D, and periodically even with native for stubborn shipping barcodes)
-          const now = Date.now();
-          const fallbackIntervalMs = !native || !native.supportsCommon1D ? 400 : 750;
-          const shouldRunZxingFallback =
-            !found && now - lastFallbackAttempt > fallbackIntervalMs;
+              // 2. Mode-specific ZXing fallback on the exact same cropped frame
+              const now = Date.now();
+              const fallbackIntervalMs =
+                !native || !native.hasFastSupport ? 280 : 600;
+              const shouldRunZxingFallback =
+                !found && now - lastFallbackAttempt > fallbackIntervalMs;
 
-          if (shouldRunZxingFallback) {
-            lastFallbackAttempt = now;
-            const canvas = canvasRef.current;
-            if (canvas) {
-              const maxW = 1280;
-              const scale = Math.min(1, maxW / video.videoWidth);
-              canvas.width = Math.max(1, Math.floor(video.videoWidth * scale));
-              canvas.height = Math.max(1, Math.floor(video.videoHeight * scale));
-              const ctx = canvas.getContext('2d');
-              if (ctx) {
-                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              if (shouldRunZxingFallback) {
+                lastFallbackAttempt = now;
                 const blob = await new Promise<Blob | null>((resolve) =>
                   canvas.toBlob(resolve, 'image/jpeg', 0.92)
                 );
-                if (blob && streamRef.current) {
+                if (blob && streamRef.current && scanModeRef.current === activeMode) {
                   const file = new File([blob], 'frame.jpg', {
                     type: 'image/jpeg',
                   });
                   try {
-                    const decoded = await decodeFileWithZxing(file);
-                    if (decoded?.text) {
+                    const decoded = await decodeFileWithZxing(file, activeMode);
+                    if (decoded?.text && scanModeRef.current === activeMode) {
                       handleDecoded(decoded.text, decoded.formatLabel);
                     }
                   } catch {
-                    // Frame had no readable barcode
+                    // Cropped frame had no matching code for this mode
                   }
                 }
               }
@@ -462,9 +624,10 @@ export function BarcodeScanner({
       }
 
       if (streamRef.current && isMountedRef.current) {
+        const nextNative = nativeDetectorsRef.current[scanModeRef.current];
         scanLoopTimerRef.current = window.setTimeout(() => {
           void tick();
-        }, native?.supportsCommon1D ? 90 : 150);
+        }, nextNative?.hasFastSupport ? 85 : 130);
       }
     };
 
@@ -649,18 +812,29 @@ export function BarcodeScanner({
           }
         }
 
-        // Safe capability checks (DO NOT force focusMode constraint which blacks out some Android cameras!)
+        // Safe capability checks (DO NOT force focusMode constraint in getUserMedia which blacks out some Android cameras!)
         try {
           const track = stream.getVideoTracks()[0];
           const caps = (track?.getCapabilities?.() || {}) as {
             torch?: boolean;
             zoom?: { min: number; max: number };
+            focusMode?: string[];
           };
           setTorchSupported(Boolean(caps.torch));
           if (caps.zoom && caps.zoom.max > caps.zoom.min) {
             setZoomRange({ min: caps.zoom.min, max: caps.zoom.max });
           } else {
             setZoomRange(null);
+          }
+          // Gently hint continuous autofocus when the hardware explicitly advertises it
+          if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+            void track
+              .applyConstraints({
+                advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+              })
+              .catch(() => {
+                // Non-fatal: some drivers ignore dynamic focus constraints
+              });
           }
         } catch {
           setTorchSupported(false);
@@ -754,20 +928,25 @@ export function BarcodeScanner({
     e.target.value = '';
     if (!file) return;
 
+    const activeMode = scanModeRef.current;
     setCameraError(null);
     setIsDecodingPhoto(true);
     try {
-      const decoded = await decodeImageFileUniversal(file);
+      const decoded = await decodeImageFileByMode(file, activeMode);
       if (decoded?.text) {
         await onResiDetectedRef.current(decoded.text, decoded.formatLabel);
       } else {
         setCameraError(
-          'Barcode/QR tidak terbaca dari foto. Coba potret lebih dekat, tegak lurus, dan cukup terang.'
+          activeMode === 'qr'
+            ? 'Kode QR tidak terbaca dari foto. Pastikan kode QR terlihat jelas, atau pindah ke mode Scan Barcode jika label berbentuk garis.'
+            : 'Barcode garis tidak terbaca dari foto. Pastikan barcode terlihat jelas, atau pindah ke mode Scan QR jika label berbentuk kotak QR.'
         );
       }
     } catch {
       setCameraError(
-        'Kode tidak terdeteksi di foto ini. Pastikan barcode terlihat utuh, fokus, dan tidak buram.'
+        activeMode === 'qr'
+          ? 'Kode QR tidak terdeteksi di foto ini. Pastikan kotak QR utuh, fokus, dan cukup terang.'
+          : 'Barcode tidak terdeteksi di foto ini. Pastikan barcode garis utuh, fokus, dan tidak buram.'
       );
     } finally {
       setIsDecodingPhoto(false);
@@ -807,7 +986,11 @@ export function BarcodeScanner({
         capture="environment"
         onChange={(e) => void handlePhotoFileChange(e)}
         className="hidden"
-        aria-label="Ambil foto barcode dengan kamera HP Android"
+        aria-label={
+          scanMode === 'qr'
+            ? 'Ambil foto kode QR dengan kamera HP Android'
+            : 'Ambil foto barcode dengan kamera HP Android'
+        }
       />
 
       {/* Compact inline summary strip */}
@@ -831,8 +1014,44 @@ export function BarcodeScanner({
         </div>
       </div>
 
-      {/* Direct native <video> viewfinder optimized for Android Chrome */}
+      {/* Direct native <video> viewfinder with dedicated Barcode / QR mode switcher */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        {/* 2-mode switcher: Scan Barcode (1D wide frame) vs Scan QR (2D square frame) */}
+        <div
+          role="tablist"
+          aria-label="Pilih mode scan"
+          className="grid grid-cols-2 border-b border-slate-200 bg-slate-50/70"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scanMode === 'barcode'}
+            onClick={() => handleSelectScanMode('barcode')}
+            className={`min-h-[48px] px-3 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 border-b-2 transition-colors whitespace-nowrap ${
+              scanMode === 'barcode'
+                ? 'bg-white text-teal-800 border-teal-700'
+                : 'text-slate-600 border-transparent hover:text-slate-900 hover:bg-slate-100/70'
+            }`}
+          >
+            <ScanBarcode className="w-4 h-4 shrink-0" />
+            <span>Scan Barcode</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={scanMode === 'qr'}
+            onClick={() => handleSelectScanMode('qr')}
+            className={`min-h-[48px] px-3 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 border-b-2 transition-colors whitespace-nowrap ${
+              scanMode === 'qr'
+                ? 'bg-white text-teal-800 border-teal-700'
+                : 'text-slate-600 border-transparent hover:text-slate-900 hover:bg-slate-100/70'
+            }`}
+          >
+            <QrCode className="w-4 h-4 shrink-0" />
+            <span>Scan QR</span>
+          </button>
+        </div>
+
         <div className="relative bg-black aspect-[3/4] sm:aspect-[4/3] w-full overflow-hidden">
           <video
             ref={videoRef}
@@ -845,35 +1064,61 @@ export function BarcodeScanner({
           {/* Idle overlay ONLY when camera is not running */}
           {!isCameraRunning && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0B1117]">
-              <div className="w-14 h-14 rounded-2xl bg-white/10 text-white flex items-center justify-center mb-3.5">
+              <div
+                className={`mb-4 rounded-xl border-2 border-dashed border-teal-400/60 bg-white/5 flex items-center justify-center text-white transition-all ${
+                  scanMode === 'qr'
+                    ? 'w-28 h-28'
+                    : 'w-52 h-20'
+                }`}
+              >
                 {isStarting || isDecodingPhoto ? (
                   <Loader2 className="w-7 h-7 animate-spin" />
+                ) : scanMode === 'qr' ? (
+                  <QrCode className="w-9 h-9 text-teal-300" strokeWidth={1.6} />
                 ) : (
-                  <Camera className="w-7 h-7" strokeWidth={1.6} />
+                  <ScanBarcode className="w-10 h-10 text-teal-300" strokeWidth={1.6} />
                 )}
               </div>
               <p className="text-sm font-semibold text-white">
                 {isStarting
                   ? 'Membuka kamera Android...'
                   : isDecodingPhoto
-                    ? 'Membaca kode dari foto...'
-                    : 'Scanner universal Android siap'}
+                    ? scanMode === 'qr'
+                      ? 'Membaca kode QR dari foto...'
+                      : 'Membaca barcode dari foto...'
+                    : scanMode === 'qr'
+                      ? 'Frame Scan QR siap'
+                      : 'Frame Scan Barcode siap'}
               </p>
               <p className="text-xs text-slate-300 mt-1 max-w-xs leading-relaxed">
-                Membaca semua jenis barcode 1D & QR (Code 128, Code 39, EAN, UPC, ITF, QR, Data Matrix, PDF417, Aztec).
+                {scanMode === 'qr'
+                  ? 'Kamera hanya membaca kode QR / kotak 2D di dalam bingkai persegi — area di luar bingkai diabaikan.'
+                  : 'Kamera hanya membaca barcode garis di dalam bingkai memanjang — area di luar bingkai diabaikan.'}
               </p>
             </div>
           )}
 
-          {/* Corner aiming frame + center scan guide line (turns bright green on scan!) */}
+          {/* Mode-tailored aiming frame with darkened outside mask (only inside pixels are read!) */}
           {isCameraRunning && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <div className="w-[82%] h-[62%] relative">
-                {!flashOverlay && (
-                  <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] bg-teal-400/90 shadow-[0_0_8px_rgba(45,212,191,0.8)]" />
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+              <div
+                ref={frameRef}
+                className={`relative rounded-xl shadow-[0_0_0_9999px_rgba(0,0,0,0.62)] ${
+                  scanMode === 'qr'
+                    ? 'w-[64%] max-w-[240px] sm:w-auto sm:h-[62%] sm:max-w-none aspect-square'
+                    : 'w-[88%] max-w-[380px] h-[28%] min-h-[96px] max-h-[150px]'
+                }`}
+              >
+                {/* Mode-specific inner aiming guide */}
+                {!flashOverlay && scanMode === 'barcode' && (
+                  <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-[2px] bg-teal-400/90 shadow-[0_0_8px_rgba(45,212,191,0.85)]" />
                 )}
+                {!flashOverlay && scanMode === 'qr' && (
+                  <div className="absolute inset-3 rounded-lg border border-white/25" />
+                )}
+
                 <span
-                  className={`absolute top-0 left-0 w-9 h-9 border-t-[4px] border-l-[4px] rounded-tl-lg transition-colors duration-100 ${
+                  className={`absolute -top-[2px] -left-[2px] w-9 h-9 border-t-[4px] border-l-[4px] rounded-tl-xl transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -884,7 +1129,7 @@ export function BarcodeScanner({
                   }`}
                 />
                 <span
-                  className={`absolute top-0 right-0 w-9 h-9 border-t-[4px] border-r-[4px] rounded-tr-lg transition-colors duration-100 ${
+                  className={`absolute -top-[2px] -right-[2px] w-9 h-9 border-t-[4px] border-r-[4px] rounded-tr-xl transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -895,7 +1140,7 @@ export function BarcodeScanner({
                   }`}
                 />
                 <span
-                  className={`absolute bottom-0 left-0 w-9 h-9 border-b-[4px] border-l-[4px] rounded-bl-lg transition-colors duration-100 ${
+                  className={`absolute -bottom-[2px] -left-[2px] w-9 h-9 border-b-[4px] border-l-[4px] rounded-bl-xl transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -906,7 +1151,7 @@ export function BarcodeScanner({
                   }`}
                 />
                 <span
-                  className={`absolute bottom-0 right-0 w-9 h-9 border-b-[4px] border-r-[4px] rounded-br-lg transition-colors duration-100 ${
+                  className={`absolute -bottom-[2px] -right-[2px] w-9 h-9 border-b-[4px] border-r-[4px] rounded-br-xl transition-colors duration-100 ${
                     flashOverlay?.kind === 'saved'
                       ? 'border-emerald-400'
                       : flashOverlay?.kind === 'duplicate'
@@ -920,13 +1165,26 @@ export function BarcodeScanner({
             </div>
           )}
 
+          {/* Subtle top indicator identifying the active scan mode over the darkened outer area */}
+          {isCameraRunning && !flashOverlay && (
+            <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-4">
+              <p className="text-[11px] font-semibold tracking-wider uppercase text-white/95 drop-shadow">
+                {scanMode === 'qr'
+                  ? 'Mode QR · Hanya dalam kotak'
+                  : 'Mode Barcode · Hanya dalam kotak'}
+              </p>
+            </div>
+          )}
+
           {/* Clean bottom scrim prompt when live camera is ready */}
           {isCameraRunning && !flashOverlay && !blackFrameWarning && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent pt-8 pb-3 px-4 text-center">
-              <p className="text-xs font-medium text-white tracking-wide">
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 pt-8 pb-3.5 px-4 text-center">
+              <p className="text-xs font-medium text-white tracking-wide drop-shadow">
                 {lastFeedback?.kind === 'saving'
-                  ? 'Menyimpan ke Google Sheets...'
-                  : 'Arahkan barcode atau QR ke kamera'}
+                  ? 'Menyimpan resi...'
+                  : scanMode === 'qr'
+                    ? 'Arahkan kode QR tepat ke dalam bingkai persegi'
+                    : 'Arahkan barcode garis tepat ke dalam bingkai memanjang'}
               </p>
             </div>
           )}
@@ -951,7 +1209,7 @@ export function BarcodeScanner({
                   onClick={() => fileInputRef.current?.click()}
                   className="min-h-[36px] px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold whitespace-nowrap shrink-0"
                 >
-                  Foto Barcode
+                  {scanMode === 'qr' ? 'Foto QR' : 'Foto Barcode'}
                 </button>
               )}
             </div>
@@ -1056,7 +1314,11 @@ export function BarcodeScanner({
               type="button"
               disabled={isDecodingPhoto}
               onClick={() => fileInputRef.current?.click()}
-              title="Scan memakai kamera bawaan Android"
+              title={
+                scanMode === 'qr'
+                  ? 'Scan QR memakai kamera bawaan Android'
+                  : 'Scan barcode memakai kamera bawaan Android'
+              }
               className="min-h-[48px] px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               {isDecodingPhoto ? (
@@ -1064,7 +1326,7 @@ export function BarcodeScanner({
               ) : (
                 <ImagePlus className="w-4 h-4" />
               )}
-              <span>Foto Barcode</span>
+              <span>{scanMode === 'qr' ? 'Foto QR' : 'Foto Barcode'}</span>
             </button>
 
             <button
@@ -1139,7 +1401,7 @@ export function BarcodeScanner({
 
           {!isCameraRunning && (
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Khusus Android Chrome. Jika kamera live gelap atau diblokir preview, tekan <span className="font-semibold text-slate-700">Foto Barcode</span> atau ganti lensa saat kamera aktif.
+              Pilih tab <span className="font-semibold text-slate-700">Scan Barcode</span> atau <span className="font-semibold text-slate-700">Scan QR</span> di atas. Kamera hanya membaca kode di dalam bingkai agar tidak salah scan resi di sekitarnya.
             </p>
           )}
         </div>
