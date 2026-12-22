@@ -177,6 +177,28 @@ function readStoredConnection(): ScriptConnectionInfo | null {
   }
 }
 
+const STORAGE_SCAN_DATE_MODE_KEY = 'scan_resi_date_mode_v1';
+const STORAGE_SCAN_DATE_MANUAL_KEY = 'scan_resi_manual_date_v1';
+
+function readStoredScanDateMode(): 'auto' | 'manual' {
+  try {
+    return localStorage.getItem(STORAGE_SCAN_DATE_MODE_KEY) === 'manual'
+      ? 'manual'
+      : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function readStoredManualScanDate(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_SCAN_DATE_MANUAL_KEY) || '';
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : getTodayIso();
+  } catch {
+    return getTodayIso();
+  }
+}
+
 function readStoredSound(): boolean {
   try {
     const raw = localStorage.getItem(STORAGE_SOUND_KEY);
@@ -228,6 +250,12 @@ export default function App() {
 
   const [todayIso, setTodayIso] = useState(() => getTodayIso());
   const [selectedDate, setSelectedDate] = useState(() => getTodayIso());
+  const [scanDateMode, setScanDateMode] = useState<'auto' | 'manual'>(() =>
+    readStoredScanDateMode()
+  );
+  const [manualScanDate, setManualScanDate] = useState<string>(() =>
+    readStoredManualScanDate()
+  );
   const [mobileTab, setMobileTab] = useState<MobileTab>('scan');
   const [desktopSection, setDesktopSection] = useState<'workspace' | 'sheet'>(
     'workspace'
@@ -313,7 +341,45 @@ export default function App() {
   connectionRef.current = connection;
   const isOwnerRef = useRef<boolean>(isOwner);
   isOwnerRef.current = isOwner;
+  const scanDateModeRef = useRef<'auto' | 'manual'>(scanDateMode);
+  scanDateModeRef.current = scanDateMode;
+  const manualScanDateRef = useRef<string>(manualScanDate);
+  manualScanDateRef.current = manualScanDate;
   const bulkRequestDoneRef = useRef<(() => void) | null>(null);
+
+  const handleChangeScanDateMode = useCallback((nextMode: 'auto' | 'manual') => {
+    setScanDateMode(nextMode);
+    scanDateModeRef.current = nextMode;
+    try {
+      localStorage.setItem(STORAGE_SCAN_DATE_MODE_KEY, nextMode);
+    } catch {
+      // Ignore storage error
+    }
+    if (nextMode === 'manual' && !/^\d{4}-\d{2}-\d{2}$/.test(manualScanDateRef.current)) {
+      const today = getTodayIso();
+      setManualScanDate(today);
+      manualScanDateRef.current = today;
+      try {
+        localStorage.setItem(STORAGE_SCAN_DATE_MANUAL_KEY, today);
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }, []);
+
+  const handleChangeManualScanDate = useCallback((dateIso: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return;
+    setManualScanDate(dateIso);
+    manualScanDateRef.current = dateIso;
+    setScanDateMode('manual');
+    scanDateModeRef.current = 'manual';
+    try {
+      localStorage.setItem(STORAGE_SCAN_DATE_MANUAL_KEY, dateIso);
+      localStorage.setItem(STORAGE_SCAN_DATE_MODE_KEY, 'manual');
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
 
   const updateOfflineQueue = useCallback(
     (updater: (prev: OfflineScanItem[]) => OfflineScanItem[]) => {
@@ -1061,7 +1127,11 @@ export default function App() {
         return;
       }
 
-      const scanDate = getTodayIso();
+      const scanDate =
+        scanDateModeRef.current === 'manual' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(manualScanDateRef.current)
+          ? manualScanDateRef.current
+          : getTodayIso();
       const scanDateDmy = formatDisplayDate(scanDate);
       const detectedEkspedisi = detectEkspedisi(
         cleanResi,
@@ -1576,9 +1646,14 @@ export default function App() {
     [isOwner]
   );
 
+  const activeScanDate =
+    scanDateMode === 'manual' && /^\d{4}-\d{2}-\d{2}$/.test(manualScanDate)
+      ? manualScanDate
+      : todayIso;
+
   const todayCount = useMemo(
-    () => enrichedRecords.filter((r) => r.dateIso === todayIso).length,
-    [enrichedRecords, todayIso]
+    () => enrichedRecords.filter((r) => r.dateIso === activeScanDate).length,
+    [enrichedRecords, activeScanDate]
   );
 
   return (
@@ -1862,6 +1937,10 @@ export default function App() {
               <div className="col-span-5 space-y-4">
                 <BarcodeScanner
                   todayIso={todayIso}
+                  activeScanDate={activeScanDate}
+                  scanDateMode={scanDateMode}
+                  onChangeScanDateMode={handleChangeScanDateMode}
+                  onChangeManualScanDate={handleChangeManualScanDate}
                   todayCount={todayCount}
                   totalCount={enrichedRecords.length}
                   soundEnabled={soundEnabled}
@@ -1923,6 +2002,10 @@ export default function App() {
           {mobileTab === 'scan' && (
             <BarcodeScanner
               todayIso={todayIso}
+              activeScanDate={activeScanDate}
+              scanDateMode={scanDateMode}
+              onChangeScanDateMode={handleChangeScanDateMode}
+              onChangeManualScanDate={handleChangeManualScanDate}
               todayCount={todayCount}
               totalCount={enrichedRecords.length}
               soundEnabled={soundEnabled}

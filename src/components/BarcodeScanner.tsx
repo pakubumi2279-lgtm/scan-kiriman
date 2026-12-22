@@ -405,6 +405,10 @@ function canvasLooksPureBlack(video: HTMLVideoElement, canvas: HTMLCanvasElement
 
 interface BarcodeScannerProps {
   todayIso: string;
+  activeScanDate: string;
+  scanDateMode: 'auto' | 'manual';
+  onChangeScanDateMode: (mode: 'auto' | 'manual') => void;
+  onChangeManualScanDate: (dateIso: string) => void;
   todayCount: number;
   totalCount: number;
   isSyncingRows?: boolean;
@@ -418,6 +422,10 @@ interface BarcodeScannerProps {
 
 export function BarcodeScanner({
   todayIso,
+  activeScanDate,
+  scanDateMode,
+  onChangeScanDateMode,
+  onChangeManualScanDate,
   todayCount,
   totalCount,
   isSyncingRows = false,
@@ -1256,17 +1264,62 @@ export function BarcodeScanner({
         }
       />
 
-      {/* Compact inline summary strip */}
+      {/* Compact inline summary strip with Auto / Manual scan date switch */}
       <div className="grid grid-cols-2 gap-3">
-        <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3.5">
-          <p className="text-xs text-slate-500">Tanggal otomatis</p>
-          <p className="text-base font-bold text-slate-900 mt-0.5 tabular-nums">
-            {formatDisplayDate(todayIso)}
-          </p>
+        <div
+          className={`border rounded-2xl px-3.5 py-3 transition-colors ${
+            scanDateMode === 'manual'
+              ? 'bg-amber-50/70 border-amber-300'
+              : 'bg-white border-slate-200'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <p
+              className={`text-xs font-medium truncate ${
+                scanDateMode === 'manual' ? 'text-amber-900' : 'text-slate-500'
+              }`}
+            >
+              {scanDateMode === 'manual' ? 'Tanggal manual' : 'Tanggal otomatis'}
+            </p>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeScanDateMode(scanDateMode === 'manual' ? 'auto' : 'manual')
+              }
+              className={`text-[11px] font-semibold underline underline-offset-2 shrink-0 transition-colors ${
+                scanDateMode === 'manual'
+                  ? 'text-amber-900 hover:text-amber-950'
+                  : 'text-teal-700 hover:text-teal-900'
+              }`}
+            >
+              {scanDateMode === 'manual' ? 'Otomatis' : 'Ubah'}
+            </button>
+          </div>
+          {scanDateMode === 'manual' ? (
+            <input
+              type="date"
+              value={activeScanDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  onChangeManualScanDate(e.target.value);
+                }
+              }}
+              aria-label="Pilih tanggal scan manual"
+              className="mt-1 w-full h-8 px-2 rounded-lg border border-amber-300 bg-white text-xs sm:text-sm font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
+          ) : (
+            <p className="text-base font-bold text-slate-900 mt-0.5 tabular-nums">
+              {formatDisplayDate(todayIso)}
+            </p>
+          )}
         </div>
-        <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3.5">
-          <p className="text-xs text-slate-500">
-            {isSyncingRows ? 'Menyinkronkan data...' : 'Scan hari ini'}
+        <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3 flex flex-col justify-center">
+          <p className="text-xs text-slate-500 truncate">
+            {isSyncingRows
+              ? 'Menyinkronkan data...'
+              : scanDateMode === 'manual'
+                ? `Scan ${formatDisplayDate(activeScanDate)}`
+                : 'Scan hari ini'}
           </p>
           <p className="text-base font-bold text-slate-900 mt-0.5 tabular-nums">
             {todayCount}{' '}
@@ -1458,11 +1511,13 @@ export function BarcodeScanner({
                 <p className="text-xl font-mono font-bold text-slate-900 break-all tracking-tight">
                   {pendingConfirm.code}
                 </p>
-                {pendingConfirm.formatLabel && (
-                  <p className="text-[11px] text-slate-500">
-                    Format: {pendingConfirm.formatLabel}
-                  </p>
-                )}
+                <p className="text-[11px] text-slate-500 tabular-nums">
+                  {pendingConfirm.formatLabel
+                    ? `Format: ${pendingConfirm.formatLabel} · `
+                    : ''}
+                  Tanggal: {formatDisplayDate(activeScanDate)}
+                  {scanDateMode === 'manual' ? ' (manual)' : ''}
+                </p>
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <button
                     type="button"
