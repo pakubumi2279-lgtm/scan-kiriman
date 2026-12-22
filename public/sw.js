@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scan-resi-shell-v2';
+const CACHE_NAME = 'scan-resi-shell-v3';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -58,7 +58,7 @@ self.addEventListener('fetch', (event) => {
   // Network-first for HTML/navigation so app updates deploy cleanly
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then((res) => {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});

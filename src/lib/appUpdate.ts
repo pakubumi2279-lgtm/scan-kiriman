@@ -91,24 +91,18 @@ export async function reloadAppToLatest(): Promise<void> {
   // Never clear localStorage — offline pending scans, Sheet link, and theme stay safe.
   try {
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-      const reg = await Promise.race([
-        navigator.serviceWorker.getRegistration(),
-        new Promise<undefined>((resolve) =>
-          window.setTimeout(() => resolve(undefined), 1500)
+      const registrations = await Promise.race([
+        navigator.serviceWorker.getRegistrations(),
+        new Promise<ServiceWorkerRegistration[]>((resolve) =>
+          window.setTimeout(() => resolve([]), 1500)
         ),
       ]);
-      if (reg) {
-        if (reg.waiting) {
-          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-        }
-        await Promise.race([
-          reg.update().catch(() => {}),
-          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
-        ]);
-      }
+      await Promise.all(
+        registrations.map((reg) => reg.unregister().catch(() => false))
+      );
     }
   } catch {
-    // Ignore service worker update errors and proceed to reload
+    // Ignore service worker cleanup errors and proceed to reload
   }
 
   try {
@@ -120,5 +114,11 @@ export async function reloadAppToLatest(): Promise<void> {
     // Ignore cache API errors and proceed to reload
   }
 
-  window.location.reload();
+  try {
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('_v', String(Date.now()));
+    window.location.replace(nextUrl.toString());
+  } catch {
+    window.location.reload();
+  }
 }
